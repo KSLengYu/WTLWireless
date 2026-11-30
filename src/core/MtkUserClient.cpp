@@ -55,7 +55,9 @@ IOReturn WTLWirelessUserClient::externalMethod(uint32_t selector, IOExternalMeth
 // Run one selector on the core's gate. Scan / join / disconnect change state and need an administrator.
 IOReturn WTLWirelessUserClient::call(uint32_t selector, const void *in, void *out, uint32_t *outSize) {
     if (!core || !core->userClientAllowed()) return kIOReturnNotReady;
-    if ((selector == kMtkUcScan || selector == kMtkUcJoin || selector == kMtkUcDisconnect || selector == kMtkUcTune) && !admin) return kIOReturnNotPrivileged;
+    bool needAdmin = (selector == kMtkUcScan || selector == kMtkUcJoin || selector == kMtkUcDisconnect ||
+                      selector == kMtkUcTune);
+    if (needAdmin && !admin) return kIOReturnNotPrivileged;
     IOWorkLoop *wl = core->getWorkLoop();
     if (!wl) return kIOReturnNotReady;
     return wl->runAction(&WTLWireless::gatedUserCall, core, (void *)(uintptr_t)selector, const_cast<void *>(in), out, outSize);

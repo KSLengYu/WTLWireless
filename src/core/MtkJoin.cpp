@@ -18,7 +18,8 @@
 #include "MtkCrypto.h"
 
 namespace {
-constexpr uint8_t UNI_BSS_INFO_UPDATE = 0x02, UNI_STA_REC_UPDATE = 0x03, UNI_EDCA_UPDATE = 0x04, UNI_ROC = 0x27;
+constexpr uint8_t UNI_BSS_INFO_UPDATE = 0x02, UNI_STA_REC_UPDATE = 0x03, UNI_EDCA_UPDATE = 0x04,
+                  UNI_ROC = 0x27, UNI_RA = 0x2f;
 constexpr uint16_t BSS_IDX = 0, AP_WCID = 1, BMC_WCID = 19;   // BMC = MT792x_WTBL_RESERVED - bss idx
 constexpr uint8_t RATE_IDX_OFDM6 = 18;                        // fixed-rate table: 14 + 4 (OFDM 6 Mb/s)
 constexpr uint32_t WTBL_UPDATE = 0x820d4380, WTBL_ITCR = 0x820d43b0, WTBL_ITDR0 = 0x820d43b8, WTBL_ITDR1 = 0x820d43bc;
@@ -43,6 +44,7 @@ void safeSsid(const char *in, uint8_t len, char out[33]) {
 }
 
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[1] << 8 | p[0]); }
+inline uint32_t le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; }
 inline void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 inline void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 
@@ -142,8 +144,8 @@ int WTLWireless::bssInfo(bool enable) {
     m.b[0] = BSS_IDX;
     uint8_t *b = m.tlv(0, 32);                  // UNI_BSS_INFO_BASIC
     b[4] = 1;                                   // active
-    // band_idx: 0xff, MT7927 the band of the channel context (devBand, set in joinStart)
-    b[7] = bandIdx();
+    // band_idx: 0xff, MT7927 the band of the channel context (devBand, set in joinStart); MT7925 ROC keeps rocBand
+    b[7] = (chip->quirks & MTK_Q_BAND_IDX) ? bandIdx() : ((enable && rocBand != 0xff) ? rocBand : 0xff);
     put32(b + 8, 0x10001);                      // CONNECTION_INFRA_STA
     b[12] = enable ? 0 : 1;                     // conn_state
     memcpy(b + 14, tgtBssid, 6);
@@ -173,6 +175,7 @@ int WTLWireless::bssInfo(bool enable) {
     f[4] = 1;
     put16(f + 8, 9);
     if (enable) {
+        setNum("MtkW5RocBand", rocBand);
         uint8_t *rl = m.tlv(2, 16);             // UNI_BSS_INFO_RLM (mt7925_mcu_bss_rlm_tlv)
         uint8_t bw = htActive ? chBw : 0, center = bw ? chCenter : tgtCh;
         rl[4] = tgtCh;
@@ -189,24 +192,27 @@ int WTLWireless::bssInfo(bool enable) {
 }
 
 // EDCA_UPDATE (mt7925_mcu_set_tx): station defaults, overridden by the AP's WMM parameter element
-int WTLWireless::edca() {
+int WTLWireless::edca(uint8_t bssIdx) {
     uint8_t aifs[4] = {2, 2, 3, 7}, ecwMin[4] = {2, 3, 4, 4}, ecwMax[4] = {3, 4, 10, 10};
     uint16_t txop[4] = {47, 94, 0, 0};
     static const uint8_t aciToAc[4] = {2, 3, 1, 0};
-    for (const uint8_t *e = tgtIe, *end = tgtIe + tgtIeLen; e + 2 <= end && e + 2 + e[1] <= end; e += 2 + e[1]) {
-        if (e[0] != 0xdd || e[1] < 24 || e[2] != 0x00 || e[3] != 0x50 || e[4] != 0xf2 || e[5] != 2 || e[6] != 1) continue;
-        const uint8_t *r = e + 10;
-        for (int i = 0; i < 4; i++, r += 4) {
-            uint8_t ac = aciToAc[(r[0] >> 5) & 3];
-            aifs[ac] = (r[0] & 0xf) < 2 ? 2 : (r[0] & 0xf);
-            ecwMin[ac] = (r[1] & 0xf) ? (r[1] & 0xf) : 5;
-            ecwMax[ac] = (r[1] >> 4) ? (r[1] >> 4) : 10;
-            txop[ac] = le16(r + 2);
+    if (bssIdx == BSS_IDX) {
+        for (const uint8_t *e = tgtIe, *end = tgtIe + tgtIeLen; e + 2 <= end && e + 2 + e[1] <= end; e += 2 + e[1]) {
+            if (e[0] != 0xdd || e[1] < 24 || e[2] != 0x00 || e[3] != 0x50 || e[4] != 0xf2 || e[5] != 2 || e[6] != 1) continue;
+            const uint8_t *r = e + 10;
+            for (int i = 0; i < 4; i++, r += 4) {
+                uint8_t ac = aciToAc[(r[0] >> 5) & 3];
+                aifs[ac] = (r[0] & 0xf) < 2 ? 2 : (r[0] & 0xf);
+                ecwMin[ac] = (r[1] & 0xf) ? (r[1] & 0xf) : 5;
+                ecwMax[ac] = (r[1] >> 4) ? (r[1] >> 4) : 10;
+                txop[ac] = le16(r + 2);
+            }
+            break;
         }
-        break;
     }
     uint8_t req[4 + 4 * 12] = {};
-    req[0] = BSS_IDX;
+    req[0] = bssIdx;
+    if (bssIdx != BSS_IDX && awdlBeTxop) txop[2] = awdlBeTxop;
     for (int ac = 0; ac < 4; ac++) {
         uint8_t *t = req + 4 + ac * 12;
         put16(t, 0);
@@ -299,15 +305,155 @@ int WTLWireless::staRemove() {
     return uniCmd(UNI_STA_REC_UPDATE, m.b, m.n, false, nullptr, 0, nullptr);
 }
 
-// STA_REC_BA (mt7925_mcu_sta_ba): tid, ba_type (1 originator, 2 recipient), amsdu, ba_en = enable << tid,
-// ssn, winsize
-int WTLWireless::staBa(uint8_t tid, uint16_t ssn, uint16_t win, bool tx, bool enable) {
+// Per-peer STA_REC on AWDL (BSS_IDX 1, OMAC 1, wcids 2..15), upgrading to HT/VHT once peer TLVs arrive.
+int WTLWireless::awdlStaRec(uint16_t wcid, const uint8_t peerMac[6], bool enable, bool newly,
+                            const uint8_t *ht, uint8_t htLen, const uint8_t *vht, uint8_t vhtLen) {
+    if (!peerMac || wcid < kAwdlPeerBaseWcid || wcid >= kAwdlPeerBaseWcid + kAwdlMaxPeers) return -1;
+    bool useHt = enable && ht && htLen >= 7;
+    bool useVht = useHt && vht && vhtLen >= 12;
     Msg m;
     m.init(8);
-    m.b[0] = BSS_IDX;
-    m.b[1] = AP_WCID & 0xff;
+    m.b[0] = 1;                                 // AWDL_BSS_IDX
+    m.b[1] = wcid & 0xff;
+    m.b[4] = 1;                                 // is_tlv_append
+    m.b[5] = 1;                                 // muar_idx: AWDL_OM_IDX = 1
+    m.b[6] = wcid >> 8;
+    uint8_t *b = m.tlv(0, 20);                  // STA_REC_BASIC
+    put32(b + 4, awdlStaConnMode ? 0x10002u : 0x40004u);   // CONNECTION_INFRA_AP : CONNECTION_IBSS_ADHOC
+    b[8] = enable ? 2 : 0;                      // CONN_STATE_PORT_SECURE : CONN_STATE_DISCONNECT
+    b[9] = useHt ? 1 : 0;                       // QoS once peer HT capabilities are known
+    put16(b + 10, (enable && awdlStaConnMode) ? wcid : 0);
+    memcpy(b + 12, peerMac, 6);
+    put16(b + 18, (enable && newly) ? 3 : 1);   // EXTRA_INFO_VER | NEW : EXTRA_INFO_VER
+    if (enable) {
+        uint8_t *p = m.tlv(0x15, 12);           // STA_REC_PHY
+        put16(p + 4, 0x0015);                   // 5 GHz basic OFDM rates 6/12/24 (matches en1 apBasic)
+        p[6] = (uint8_t)((1u << 3) | (useHt ? 1u << 4 : 0) | (useVht ? 1u << 5 : 0));
+        if (useHt) {
+            uint8_t ampdu = ht[4], af = ampdu & 3, mm = (ampdu >> 2) & 7;
+            if (useVht) {
+                uint32_t vc = le32(vht + 2);
+                if (((vc >> 23) & 7) > af) af = (uint8_t)((vc >> 23) & 7);
+            }
+            p[7] = (uint8_t)(af | (mm << 2));
+            p[10] = af;
+        }
+        if (useHt) {
+            uint8_t *h = m.tlv(9, 8);           // STA_REC_HT (default 20 MHz ROC = 0x03ad)
+            uint16_t htMask = 0x000c;           // SMPS
+            if (awdlDataLdpc != 1) htMask |= 0x0001;
+            if (awdlDataSgi != 1)  htMask |= (uint16_t)(0x0020 | (awdlDataBw >= 1 ? 0x0040 : 0));
+            if (awdlDataStbc != 1) htMask |= 0x0080 | 0x0300;
+            if (awdlDataBw >= 1)   htMask |= 0x0002;
+            put16(h + 4, (uint16_t)(le16(ht + 2) & htMask));
+        }
+        if (useVht) {
+            uint32_t vc = le32(vht + 2);
+            uint16_t vrx = le16(vht + 6), vtx = le16(vht + 10);
+            uint8_t *v = m.tlv(10, 16);         // STA_REC_VHT (default = 0x03800793)
+            uint32_t vhtMask = 0x3u | (7u << 23);
+            if (awdlDataLdpc != 1) vhtMask |= 0x10u;
+            if (awdlDataSgi != 1 && awdlDataBw >= 2) vhtMask |= 0x20u;
+            if (awdlDataStbc != 1) vhtMask |= 0x80u | 0x700u;
+            if (awdlDataNss == 1) {
+                vrx = (uint16_t)(0xfffcu | (vrx & 0x3u));
+                vtx = (uint16_t)(0xfffcu | (vtx & 0x3u));
+            }
+            put32(v + 4, vc & vhtMask);
+            put16(v + 8, (uint16_t)(vrx | 0xfff0));
+            put16(v + 10, (uint16_t)(vtx | 0xfff0));
+        }
+        uint8_t *ra = m.tlv(1, 16);             // STA_REC_RA: OFDM + HT MCS bitmask
+        uint16_t ofdmMask = (awdlDataOfdmMask == 1) ? 0u : (awdlDataOfdmMask ? awdlDataOfdmMask : (uint16_t)(0xf0u << 6));
+        put16(ra + 4, ofdmMask);
+        if (useHt) {
+            uint16_t hm = awdlDataHtMcsMask ? awdlDataHtMcsMask : (uint16_t)(ht[5] | ((uint16_t)ht[6] << 8));
+            ra[6] = (uint8_t)(hm & ht[5]);
+            ra[7] = (awdlDataNss == 1) ? 0 : (uint8_t)((hm >> 8) & ht[6]);
+        }
+        uint8_t *st = m.tlv(7, 16);             // STA_REC_STATE (v2)
+        st[4] = 2;                              // associated
+        uint8_t bw = awdlDataBw > 2 ? 2 : awdlDataBw;
+        uint8_t nss = awdlDataNss ? awdlDataNss : (useVht && (le16(vht + 6) & 0xc) == 0xc ? 1 : 2);
+        if (useVht) st[12] = (uint8_t)(bw | (nss << 4));
+        uint8_t *ml = m.tlv(0x20, 28);          // STA_REC_MLD
+        memcpy(ml + 4, peerMac, 6);
+        put16(ml + 10, wcid);
+        put16(ml + 14, wcid);
+        ml[16] = 1;
+        put16(ml + 20, wcid);
+        ml[22] = 1;                             // AWDL_BSS_IDX
+        uint8_t *h = m.tlv(0x2b, 8);            // STA_REC_HDR_TRANS: from_ds 0, to_ds 0, dis_rx_hdr_tran 1
+        h[6] = 1;
+    }
+    int rc = uniCmd(UNI_STA_REC_UPDATE, m.b, m.n, false, nullptr, 0, nullptr);
+    if (enable && rc == 0) {
+        rmw(WTBL_UPDATE, 0xfff | (1u << 14), wcid | (1u << 14));
+        pollMsec(WTBL_UPDATE, 1u << 31, 0, 50, 1);
+        if (awdlRaFixed && useVht)
+            awdlRaFixedRc = (int16_t)awdlSendRaFixed(wcid, awdlRaFixed);
+    }
+    return rc;
+}
+
+int WTLWireless::awdlSendRaFixed(uint16_t wcid, uint8_t mode) {
+    if (!awdlVifUp || fwDead || !wcid) return -1;
+    uint8_t bw = awdlDataBw <= 2 ? awdlDataBw : 0;
+    uint8_t nss = (awdlDataNss == 1) ? 1 : 2;
+    uint8_t phyType = 4, mcs = 8; // MT_PHY_TYPE_VHT MCS8
+    if (awdlDataFixedRate == 28) { phyType = 4; mcs = 8; nss = 1; }
+    else if (awdlDataFixedRate == 27) { phyType = 2; mcs = 15; nss = 2; }
+    else if (awdlDataFixedRate == 26) { phyType = 2; mcs = 7; nss = 1; }
+    else if (awdlDataFixedRate >= 50 && awdlDataFixedRate <= 59) { phyType = 4; mcs = (uint8_t)(awdlDataFixedRate - 50); }
+    else if (awdlDataFixedRate >= 30 && awdlDataFixedRate <= 45) { phyType = 2; mcs = (uint8_t)(awdlDataFixedRate - 30); }
+    if (mode == 2) {
+        uint8_t req[4 + 22];
+        bzero(req, sizeof(req));
+        uint8_t *t = req + 4;
+        put16(t + 0, 0x000fu);       // UNI_RA_FIXED_RATE
+        put16(t + 2, 22u);
+        put16(t + 4, 0u);            // version = 0
+        put16(t + 6, wcid);          // wlan_idx
+        t[8] = phyType;
+        put16(t + 10, 1u);           // sgi = 1
+        t[12] = bw;
+        t[13] = 7u;                  // ldpc (mt7996 debugfs convention)
+        t[14] = mcs;
+        t[15] = nss;
+        return uniCmd(UNI_RA, req, sizeof(req), false, nullptr, 0, nullptr);
+    }
+    Msg m;
+    m.init(8);
+    m.b[0] = 1;                      // AWDL_BSS_IDX
+    m.b[1] = (uint8_t)(wcid & 0xffu);
+    m.b[6] = (uint8_t)(wcid >> 8);
+    uint8_t *t = m.tlv(3, 28);       // STA_REC_RA_UPDATE (sta_rec_ra_fixed_uni)
+    put32(t + 4, (mode == 0) ? 20u : (mode == 3 ? 8u : 3u)); // AUTO / FIXED_MCS / FIXED
+    if (mode != 0) {
+        t[9] = bw;
+        t[10] = nss;
+        t[12] = phyType;
+        t[15] = 1;                   // sgi
+        t[16] = bw;
+        t[17] = 1;                   // ldpc
+        t[18] = mcs;
+        t[19] = nss;
+        t[26] = 1;                   // is_5g
+    }
+    return uniCmd(UNI_STA_REC_UPDATE, m.b, m.n, false, nullptr, 0, nullptr);
+}
+
+// STA_REC_BA (mt7925_mcu_sta_ba): tid, ba_type (1 originator, 2 recipient), amsdu, ba_en = enable << tid,
+// ssn, winsize
+int WTLWireless::staBaFor(uint8_t bssIdx, uint16_t wcid, uint8_t muarIdx, uint8_t tid,
+                          uint16_t ssn, uint16_t win, bool tx, bool enable) {
+    Msg m;
+    m.init(8);
+    m.b[0] = bssIdx;
+    m.b[1] = wcid & 0xff;
     m.b[4] = 1;
-    m.b[6] = AP_WCID >> 8;
+    m.b[5] = muarIdx;
+    m.b[6] = wcid >> 8;
     uint8_t *t = m.tlv(6, 16);
     t[4] = tid;
     t[5] = tx ? 1 : 2;
@@ -316,6 +462,10 @@ int WTLWireless::staBa(uint8_t tid, uint16_t ssn, uint16_t win, bool tx, bool en
     put16(t + 8, ssn);
     put16(t + 10, win);
     return uniCmd(UNI_STA_REC_UPDATE, m.b, m.n, false, nullptr, 0, nullptr);
+}
+
+int WTLWireless::staBa(uint8_t tid, uint16_t ssn, uint16_t win, bool tx, bool enable) {
+    return staBaFor(BSS_IDX, AP_WCID, 0, tid, ssn, win, tx, enable);
 }
 
 // STA_REC_KEY_V3 (struct sta_rec_sec_uni, mt7925_mcu_sta_key_tlv): the pairwise key on the AP's record
@@ -383,11 +533,14 @@ int WTLWireless::roc(bool acquire) {
     return uniCmd(UNI_ROC, req, 4 + 12, false, nullptr, 0, nullptr);
 }
 
-// Fixed-rate table (idx 14..25: CCK 1/2/5.5/11, OFDM 6..54) and WTBL admission counters (m3HwPrep)
+// Fixed-rate table (idx 14..25: CCK 1/2/5.5/11, OFDM 6..54; 26..29: HT MCS7/15, VHT 1S/2S MCS8 at 20 MHz)
 void WTLWireless::hwPrep() {
-    static const uint16_t rates[12] = {0, 1, 2, 3, (1 << 6) | 11, (1 << 6) | 15, (1 << 6) | 10, (1 << 6) | 14,
-                                       (1 << 6) | 9, (1 << 6) | 13, (1 << 6) | 8, (1 << 6) | 12};
-    for (int i = 0; i < 12; i++) {
+    static const uint16_t rates[16] = {
+        0, 1, 2, 3, (1 << 6) | 11, (1 << 6) | 15, (1 << 6) | 10, (1 << 6) | 14,
+        (1 << 6) | 9, (1 << 6) | 13, (1 << 6) | 8, (1 << 6) | 12,
+        (2 << 6) | 7, (2 << 6) | 15, (4 << 6) | 8, (4 << 6) | (1 << 10) | 8
+    };
+    for (int i = 0; i < 16; i++) {
         wr(WTBL_ITDR0, rates[i]);
         wr(WTBL_ITDR1, 1u << 6);
         wr(WTBL_ITCR, (1u << 16) | (1u << 31) | (uint32_t)(14 + i));
@@ -476,6 +629,7 @@ void WTLWireless::sendAssoc() {
 // Start joining the cached BSS idx: copy it into tgt*, prepare the firmware records, ask for the channel
 bool WTLWireless::joinStart(int idx) {
     if (idx < 0 || idx >= nBss || fwDead || joinState != 0) return false;
+    if (awdlRocActive) awdlAbortNow(true);
     const MtkBss &b = bss[idx];
     memcpy(tgtBssid, b.bssid, 6);
     tgtCh = b.ch;
@@ -498,6 +652,7 @@ bool WTLWireless::joinStart(int idx) {
     aid = 0;
     wantFc = 0;
     mgmtLen = 0;
+    rocBand = 0xff;
     parseAp();
     hwPrep();
     if (chip->quirks & MTK_Q_BAND_IDX) {        // mt7927_reconfig_band on every channel context assign: DEV_INFO off, new band, on
@@ -620,6 +775,7 @@ void WTLWireless::joinUp() {
     portOpen = true;
     joinState = 5;
     linkUpAt = ticks;
+    awdlNextDwellAt = ticks + 3000;
     lastResult = MTK_JOIN_OK;
     rejoinPending = false;
     cmResult(MTK_JOIN_OK);
@@ -663,6 +819,7 @@ void WTLWireless::joinTeardown(uint16_t reason) {
     if (rocHeld) { roc(false); rocHeld = false; }
     wantFc = 0;
     mgmtLen = 0;
+    rocBand = 0xff;
     if (prev) {
         staRemove();                            // joinStart added the record, whatever state the join reached
         bssInfo(false);
@@ -834,7 +991,7 @@ void WTLWireless::cmService() {
 
 // These only set flags and copy data; the tick does the firmware work, so the caller never sleeps in uniCmd.
 int WTLWireless::coreScan() {
-    if (fwDead || !timer) return -2;
+    if (fwDead || stopping || quiesced || !timer) return -2;
     scanWanted = true;
     userScanPending = true;
     return 0;
@@ -843,7 +1000,7 @@ int WTLWireless::coreScan() {
 int WTLWireless::coreJoin(const mtk_join_params *p) {
     if (!p || p->version != MTK_USER_API_VERSION || p->ssid_len < 1 || p->ssid_len > 32) return -1;
     if (p->key_type != MTK_KEY_NONE && p->key_type != MTK_KEY_PMK) return -1;
-    if (fwDead || !timer) return -2;
+    if (fwDead || stopping || quiesced || !timer) return -2;
     bool hasPmk = p->key_type == MTK_KEY_PMK;
     bool bssidGiven = false;
     for (int i = 0; i < 6; i++) if (p->bssid[i]) bssidGiven = true;
@@ -873,11 +1030,16 @@ int WTLWireless::coreJoin(const mtk_join_params *p) {
 }
 
 int WTLWireless::coreDisconnect() {
-    disconnectPending = true;
     wantActive = false;
     wantHasPmk = false;
     mtk_zero(wantPmk, sizeof(wantPmk));
     autoOpen = false;
+    if (stopping || quiesced || fwDead) {
+        disconnectPending = false;
+        cmKick = false;
+        return 0;
+    }
+    disconnectPending = true;
     cmKick = true;
     return 0;
 }
@@ -1024,7 +1186,97 @@ IOReturn WTLWireless::gatedUserCall(OSObject *owner, void *sel, void *in, void *
         return kIOReturnSuccess;
     case kMtkUcTune: {
         const uint32_t *kv = static_cast<const uint32_t *>(in);
-        if (!kv || kv[1] > 1000) return kIOReturnBadArgument;
+        if (!kv) return kIOReturnBadArgument;
+        if (kv[0] >= 100 && kv[0] <= 144) {
+            bool markCap = false;
+            if (kv[0] == 100) self->awdlTuneCh = (uint8_t)kv[1];
+            else if (kv[0] == 101) self->awdlTuneDwell = kv[1] < 50 ? 50 : (kv[1] > 3000 ? 3000 : kv[1]);
+            else if (kv[0] == 102) self->awdlTuneCooldown = kv[1] < 10 ? 10 : (kv[1] > 10000 ? 10000 : kv[1]);
+            else if (kv[0] == 103) { self->awdlTuneMode = (uint8_t)kv[1]; self->awdlDevDirty = true; }
+            else if (kv[0] == 104) self->awdlTuneFlt = (uint8_t)kv[1];
+            else if (kv[0] == 106) {
+                self->awdlTuneTx = (uint8_t)kv[1];
+                if (self->awdlTuneTx == 7) self->awdlTxBaStopAll();
+            } else if (kv[0] == 105) {
+                self->awdlRxCount = self->awdlActionRaw = self->awdlRocRxFrames = 0;
+                self->awdlRocCount = self->awdlRocGrants = self->awdlTxCount = 0;
+                self->awdlRawSig = self->awdlRocTrans = 0;
+                self->awdlDataRxCount = self->awdlDataTxCount = self->awdlDataTxDrop = 0;
+                self->awdlTxsCount = self->awdlTxsAckErr = 0;
+                self->awdlDataTxsCount = self->awdlDataTxsAckErr = self->awdlDataTxsCountSum = 0;
+                self->awdlUcTxsCount = self->awdlUcTxsAckErr = self->awdlUcTxsCountSum = 0;
+                bzero(self->awdlUcTxsMode, sizeof(self->awdlUcTxsMode));
+                bzero(self->awdlUcTxsMcs, sizeof(self->awdlUcTxsMcs));
+                bzero(self->awdlUcTxsNss, sizeof(self->awdlUcTxsNss));
+                bzero(self->awdlUcTxsBw, sizeof(self->awdlUcTxsBw));
+                bzero(self->awdlTxsLast, sizeof(self->awdlTxsLast));
+                bzero(self->awdlDataTxsLast, sizeof(self->awdlDataTxsLast));
+                bzero(self->awdlUcTxsLast, sizeof(self->awdlUcTxsLast));
+                self->awdlLastActionHex[0] = self->awdlVendorHex[0] = 0;
+                self->awdlLastDataHex[0] = self->awdlLastTxHex[0] = 0;
+                self->awdlLastSub13[0] = self->awdlRocBadHex[0] = 0;
+                self->awdlRawSigHex[0] = self->awdlLastNonBa13[0] = self->awdlLastTransHex[0] = 0;
+                self->awdlTxsRawHex[0] = self->awdlPeerRxHex[0] = 0;
+                self->awdlTxTimeoutCount = self->awdlErrOn149 = self->awdlErrOff149 = 0;
+                self->awdlErrRocOff = self->awdlErrPeerOff = self->awdlErrLateEnq = self->awdlErrMid149 = self->awdlErrOther = 0;
+                self->awdlLastErrAttr[0] = 0;
+                bzero(self->awdlLvlTxOk, sizeof(self->awdlLvlTxOk));
+                bzero(self->awdlLvlTxFail, sizeof(self->awdlLvlTxFail));
+            } else if (kv[0] == 110) {
+                self->awdlApplyLevel((uint8_t)kv[1]);
+                snprintf(self->awdlLastLevelReason, sizeof(self->awdlLastLevelReason), "manual");
+                markCap = true;
+                self->awdlDevDirty = true;
+            } else if (kv[0] == 111) { self->awdlAutoLevel = kv[1] != 0; }
+            else if (kv[0] == 112) { self->awdlDataRateMode = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); }
+            else if (kv[0] == 113) { self->awdlDataFixedRate = (uint8_t)(kv[1] <= 31 ? kv[1] : 0); }
+            else if (kv[0] == 114) { self->awdlDataOfdmMask = (uint16_t)kv[1]; markCap = true; }
+            else if (kv[0] == 115) { self->awdlDataHtMcsMask = (uint16_t)kv[1]; markCap = true; }
+            else if (kv[0] == 116) { self->awdlDataBw = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); markCap = true; self->awdlDevDirty = true; }
+            else if (kv[0] == 117) { self->awdlDataNss = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); markCap = true; }
+            else if (kv[0] == 118) { self->awdlDataSgi = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); markCap = true; }
+            else if (kv[0] == 119) { self->awdlDataLdpc = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); markCap = true; }
+            else if (kv[0] == 120) { self->awdlDataStbc = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); markCap = true; }
+            else if (kv[0] == 121) { self->awdlDataQos = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); }
+            else if (kv[0] == 122) { self->awdlDataTid = (uint8_t)(kv[1] & 7u); }
+            else if (kv[0] == 123) { self->awdlDataRetries = (uint8_t)(kv[1] ? (kv[1] > 15 ? 15 : kv[1]) : 15); }
+            else if (kv[0] == 125) {
+                self->awdlDataRxBa = kv[1] != 0;
+                if (!self->awdlDataRxBa && self->awdlRxBaActive && self->awdlVifUp && !self->fwDead) {
+                    uint16_t wcid = self->awdlRxBaWcid;
+                    self->awdlRxBaStop();
+                    if (wcid) self->staBaFor(1, wcid, 1, 0, 0, 0, false, false);
+                }
+            } else if (kv[0] == 126) {
+                self->awdlDataTxBa = kv[1] != 0;
+                if (!self->awdlDataTxBa) self->awdlTxBaStopAll();
+            } else if (kv[0] == 127) { self->awdlDataTxAgg = (uint8_t)(kv[1] <= 64 ? kv[1] : 64); }
+            else if (kv[0] == 128) { self->awdlCtrlWarmupPkts = (uint8_t)(kv[1] <= 64 ? kv[1] : 64); }
+            else if (kv[0] == 129) { self->awdlDataRxBaWin = (uint16_t)(kv[1] <= 64 ? kv[1] : 64); }
+            else if (kv[0] == 130) { self->awdlDataRxBaToMs = (uint8_t)(kv[1] <= 255 ? kv[1] : 255); }
+            else if (kv[0] == 131) { self->awdlSlotGuardUs = (uint16_t)(kv[1] <= 10000 ? kv[1] : 10000); }
+            else if (kv[0] == 132) { self->awdlRaResetOnWin = kv[1] != 0; }
+            else if (kv[0] == 133) { self->awdlAutoMaxLevel = (uint8_t)(kv[1] <= 6 ? kv[1] : 4); }
+            else if (kv[0] == 134) { self->awdlNearEndCap = (uint8_t)(kv[1] <= 32 ? kv[1] : 32); }
+            else if (kv[0] == 135) { self->awdlRocDwellCapMs = (uint16_t)(kv[1] <= 1000 ? kv[1] : 1000); }
+            else if (kv[0] == 136) { self->awdlRocTxGuardMs = (uint8_t)(kv[1] <= 40 ? kv[1] : 40); }
+            else if (kv[0] == 137) { self->awdlForceBaOnFixed = kv[1] != 0; }
+            else if (kv[0] == 138) { self->awdlRocBwEn = kv[1] != 0; }
+            else if (kv[0] == 139) { self->awdlStaConnMode = (uint8_t)(kv[1] <= 2 ? kv[1] : 2); self->awdlDevDirty = true; markCap = true; }
+            else if (kv[0] == 140) { self->awdlTxInflightCap = (uint8_t)(kv[1] < 8 ? 8 : (kv[1] > 128 ? 128 : kv[1])); }
+            else if (kv[0] == 141) { self->awdlSeqZero = kv[1] != 0; }
+            else if (kv[0] == 142) { self->awdlBeTxop = (uint16_t)(kv[1] <= 255 ? kv[1] : 255); self->awdlDevDirty = true; }
+            else if (kv[0] == 143) { self->awdlRaFixed = (uint8_t)(kv[1] <= 3 ? kv[1] : 0); self->awdlRaFixedDirty = true; }
+            else if (kv[0] == 144) { self->awdlFollowPeerCh = kv[1] != 0; }
+            else return kIOReturnBadArgument;
+            if (markCap) {
+                for (int i = 0; i < kAwdlMaxPeers; i++)
+                    if (self->awdlPeers[i].used && self->awdlPeers[i].active)
+                        self->awdlPeers[i].pendingCap = true;
+            }
+            return kIOReturnSuccess;
+        }
+        if (kv[1] > 1000) return kIOReturnBadArgument;
         if (kv[0] == MTK_TUNE_TX_INFLIGHT_BA) self->txCapBa = kv[1] ? (kv[1] < 8 ? 8 : kv[1]) : 128;
         else if (kv[0] == MTK_TUNE_TX_INFLIGHT) self->txCapNoBa = kv[1] ? (kv[1] < 8 ? 8 : kv[1]) : 32;
         else if (kv[0] == MTK_TUNE_STALL_SEC) { self->super.stall_ms = kv[1] * 1000; self->setNum("MtkStallSec", kv[1]); return kIOReturnSuccess; }

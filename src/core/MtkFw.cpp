@@ -97,6 +97,7 @@ void WTLWireless::ringReset(MtkRing &r) {
     rawWrite(r.regs + 0, r.desc.iova);  // desc_base
     rawWrite(r.regs + 4, r.n);          // ring_size
     r.head = r.tail = (uint16_t)rawRead(r.regs + 12);
+    r.skipPartial = false;
     if (r.rx) {
         // mt76_dma_rx_fill: hand ndesc - 1 buffers to the device
         for (uint16_t k = 0; k + 1 < r.n; k++)
@@ -116,6 +117,7 @@ void WTLWireless::rxArm(MtkRing &r) {
 
 // Queue one buffer on a TX ring and wait until the device has fetched it (dma_idx caught up)
 int WTLWireless::txSend(MtkRing &r, const void *data, uint32_t len) {
+    if (stopping || quiesced) return -3;
     if (len > r.bufSize) return -1;
     uint16_t i = r.head;
     memcpy(r.bufs.va + i * r.bufSize, data, len);
@@ -128,6 +130,7 @@ int WTLWireless::txSend(MtkRing &r, const void *data, uint32_t len) {
     r.head = (r.head + 1) % r.n;
     rawWrite(r.regs + 8, r.head); // mt76_dma_kick_queue
     for (int t = 0; t < 1000; t++) {
+        if (stopping || quiesced) return -3;
         if (rawRead(r.regs + 12) == r.head)
             return 0;
         IODelay(100);
@@ -542,6 +545,16 @@ bool WTLWireless::pciFlr() {
 // leaves the firmware running and the DMA rings pointing at freed host memory; the next boot's patch download fails
 // (N-177, "W3 fail: patch download") and the card can drop off the bus until a cold power-off (I-081)
 void WTLWireless::quiesce(const char *why) {
+    stopping = true;
+    fwDead = true;
+    awdlOn = false;
+    awdlVifUp = false;
+    awdlRocActive = false;
+    awdlRocAborting = false;
+    awdlRocGrantSeen = false;
+    awdlPromiscOn = false;
+    scanRunning = false;
+    awdlScanRunning = false;
     if (quiesced || !pci || !mmio || !chipConfirmed) return;
     quiesced = true;
     if (timer) timer->cancelTimeout();

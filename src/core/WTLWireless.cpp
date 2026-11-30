@@ -284,6 +284,8 @@ IOReturn WTLWireless::setPowerState(unsigned long state, IOService *device) {
 // On the gate, so no tick or front-end call touches the chip while it is being reset
 void WTLWireless::systemWillShutdown(IOOptionBits specifier) {
     if (specifier == kIOMessageSystemWillPowerOff || specifier == kIOMessageSystemWillRestart) {
+        stopping = true;
+        fwDead = true;
         const char *why = specifier == kIOMessageSystemWillRestart ? "restart" : "power off";
         if (workLoop)
             workLoop->runAction([](OSObject *o, void *w, void *, void *, void *) -> IOReturn {
@@ -297,6 +299,15 @@ void WTLWireless::systemWillShutdown(IOOptionBits specifier) {
 }
 
 void WTLWireless::stop(IOService *provider) {
+    stopping = true;
+    fwDead = true;
+    if (workLoop)
+        workLoop->runAction([](OSObject *o, void *, void *, void *, void *) -> IOReturn {
+            static_cast<WTLWireless *>(o)->quiesce("stop");
+            return kIOReturnSuccess;
+        }, this);
+    else
+        quiesce("stop");
     if (pmJoined) {
         PMstop();
         pmJoined = false;
@@ -329,6 +340,14 @@ void WTLWireless::stop(IOService *provider) {
 }
 
 void WTLWireless::free() {
+    if (awdlDataTxQ) {
+        IOFree(awdlDataTxQ, sizeof(AwdlDataTxItem) * kAwdlDataTxQ);
+        awdlDataTxQ = nullptr;
+    }
+    if (awdlRxReorderBuf) {
+        IOFree(awdlRxReorderBuf, sizeof(AwdlRxSlot) * MTK_BA_WIN);
+        awdlRxReorderBuf = nullptr;
+    }
     if (feFallbackCall) {
         thread_call_cancel(feFallbackCall);
         thread_call_free(feFallbackCall);

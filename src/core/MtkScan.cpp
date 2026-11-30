@@ -32,6 +32,7 @@ inline uint32_t mibScr1(int b) { return (b ? 0x820fd000 : 0x820ed000) + 0x004; }
 inline uint32_t dmaDcr0(int b) { return b ? 0x820f7000 : 0x820e7000; }
 inline uint32_t wtbloffRscr(int b) { return (b ? 0x820f9000 : 0x820e9000) + 0x008; }
 constexpr uint32_t CHAN_NO_IR = 1u << 1, CHAN_RADAR = 1u << 3;   // cfg80211 ieee80211_channel_flags
+constexpr uint32_t DMA_CTL_LAST_SEC0 = 1u << 30;
 constexpr uint32_t SCAN_SETTLE_TICKS = 500, SCAN_TIMEOUT_TICKS = 20000, BSS_AGE_TICKS = 60000;
 constexpr int UNICMD_DEAD_AFTER = 3;           // consecutive command timeouts before the firmware counts as dead
 
@@ -88,7 +89,7 @@ int WTLWireless::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool qu
     static uint8_t msg[2048];
     if (evLen) *evLen = 0;
     if (inDispatch) { uniCmdInDispatch++; return -13; }
-    if (fwDead) { uniCmdFails++; return -14; }
+    if (fwDead || stopping || quiesced) { uniCmdFails++; return -14; }
     if (MCU_UNI_TXD_LEN + plen > sizeof(msg)) return -10;
     bzero(msg, MCU_UNI_TXD_LEN);
     uint8_t seq = nextSeq();
@@ -109,6 +110,7 @@ int WTLWireless::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool qu
     if (sent < 0) { uniCmdFails++; return -11; }
 
     for (int t = 0; t < 3000; t++) {
+        if (fwDead || stopping || quiesced) { uniCmdFails++; return -14; }
         pollRx();
         uint32_t len = 0;
         const uint8_t *p = rxPoll(rxMcu, &len);
@@ -138,6 +140,7 @@ int WTLWireless::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool qu
         if (match) { uniCmdTimeouts = 0; return 0; }
         rxUnmatched++;
     }
+    lastTimeoutCid = cid;
     uniCmdFails++;
     if (++uniCmdTimeouts >= UNICMD_DEAD_AFTER && !fwDead) {
         fwDead = true;
@@ -151,11 +154,27 @@ void WTLWireless::noteEvent(const uint8_t *p, uint32_t len) {
     rxEvents++;
     if (len < 44) { evShort++; return; }
     evCount[p[36]]++;
-    if (p[36] == EVENT_SCAN_DONE) scanDone = true;
+    if (p[36] == EVENT_SCAN_DONE) {
+        if (scanRunning) scanDone = true;
+        else if (awdlScanRunning) awdlScanDone = true;
+    }
     if (p[36] == 0x27 && len >= 55) {         // MCU_UNI_EVENT_ROC grant: TLV at 48 {tag, len, bss_idx, tokenid, status}
-        rocTok = p[53];
-        rocStatus = p[54];
-        rocGrant = true;
+        if (p[52] == 1 || (p[53] & 0x80)) {
+            awdlRocGrantTok = p[53];
+            awdlRocStatus = p[54];
+            awdlRocGrant = true;
+            if (p[54] == 0) awdlRocGrants++;
+            uint32_t n = len - 48;
+            if (n > 20) n = 20;
+            uint32_t k = 0;
+            for (uint32_t i = 0; i < n && k + 3 < sizeof(awdlGrantHex); i++)
+                k += (uint32_t)snprintf(awdlGrantHex + k, sizeof(awdlGrantHex) - k, "%s%02x", i ? " " : "", p[48 + i]);
+        } else {
+            rocTok = p[53];
+            rocStatus = p[54];
+            if (len >= 63) rocBand = p[62];
+            rocGrant = true;
+        }
     }
     if (evDumps < 4 && p[36] != 0x01) {       // 0x01 = command results, already counted
         char key[24], hex[3 * 64 + 1];
@@ -188,6 +207,22 @@ void WTLWireless::dispatchRx(const uint8_t *p, uint32_t len) {
     switch (rxKind(p, len)) {
     case RX_FRAME:
         rxFrames++;
+        if (awdlOn && len >= 37) {
+            static const uint8_t kAwdlSig[5] = {0x7f, 0x00, 0x17, 0xf2, 0x08};
+            for (uint32_t i = 32; i + 5 <= len; i++) {
+                if (memcmp(p + i, kAwdlSig, 5) == 0) {
+                    awdlRawSig++;
+                    if (!awdlRawSigHex[0]) {
+                        uint8_t ch = (awdlRocActive || awdlScanRunning) ? awdlRocCh : tgtCh;
+                        snprintf(awdlRawSigHex, sizeof(awdlRawSigHex),
+                                 "ch %u i %u len %u rxd %08x %08x %08x off %u",
+                                 ch, i, len, le32(p), le32(p + 4), le32(p + 8),
+                                 rxFrameOffset(le32(p + 4), le32(p + 8)));
+                    }
+                    break;
+                }
+            }
+        }
         noteMgmt(p, len);
         if (linkUp || joinState >= 3) rxFrame(p, len);
         else mtkParseFrame(p, len);
@@ -211,24 +246,31 @@ void WTLWireless::dispatchRx(const uint8_t *p, uint32_t len) {
 // Drain the band0 data ring (scan results arrive there as beacons / probe responses)
 void WTLWireless::pollRx() {
     if (stallFreezeRx) return;                  // supervisor test: the data ring goes unread until the reload
-    for (int guard = 0; guard < 256; guard++) {
-        uint32_t len = 0;
-        const uint8_t *p = rxPoll(rxData, &len);
-        if (!p) break;
-        dispatchRx(p, len);
-        rxRelease(rxData);
-    }
+    auto drain = [&](MtkRing &r, int limit) {
+        for (int guard = 0; guard < limit; guard++) {
+            uint32_t len = 0;
+            const uint8_t *p = rxPoll(r, &len);
+            if (!p) break;
+            if (awdlOn && r.skipPartial) {
+                if (rxCtrl & DMA_CTL_LAST_SEC0) r.skipPartial = false;
+                rxPartial++;
+                rxRelease(r);
+                continue;
+            }
+            if (awdlOn && !(rxCtrl & DMA_CTL_LAST_SEC0)) {
+                r.skipPartial = true;
+                rxPartial++;
+                rxRelease(r);
+                continue;
+            }
+            dispatchRx(p, len);
+            rxRelease(r);
+        }
+    };
+    drain(rxData, 256);
     // MT7927 has a second RX ring (7) for firmware events and TX-done notices; it is classified like the others, and
     // draining it matters more than what it holds: an unread ring stalls the firmware
-    if (chip && chip->rxqWa && rxWa.desc.va) {
-        for (int guard = 0; guard < 128; guard++) {
-            uint32_t len = 0;
-            const uint8_t *p = rxPoll(rxWa, &len);
-            if (!p) break;
-            dispatchRx(p, len);
-            rxRelease(rxWa);
-        }
-    }
+    if (chip && chip->rxqWa && rxWa.desc.va) drain(rxWa, 128);
 }
 
 // Where the 802.11 frame starts in an RX buffer (mt7925_mac_fill_rx): RXD 32 bytes, then groups 4, 1, 2, 3
@@ -253,8 +295,11 @@ int8_t WTLWireless::rxRssi(const uint8_t *p, uint32_t len, uint32_t rxd1) {
     if (rxd1 & (1u << 16)) off += 16;
     if (rxd1 & (1u << 17)) off += 16;
     if (off + 16 > len) return -127;
-    uint32_t rcpi = le32(p + off + 12) & 0xff;
-    if (rcpi == 0 || rcpi == 0xff) return -127;
+    uint32_t w = le32(p + off + 12);
+    uint32_t r0 = w & 0xffu, r1 = (w >> 8) & 0xffu;
+    uint32_t rcpi = (r0 != 0 && r0 != 0xffu) ? r0 : 0;
+    if (r1 != 0 && r1 != 0xffu && r1 > rcpi) rcpi = r1;
+    if (rcpi == 0) return -127;
     int v = ((int)rcpi - 220) / 2;
     if (v < -127) v = -127;
     if (v > 0) v = 0;
@@ -264,9 +309,16 @@ int8_t WTLWireless::rxRssi(const uint8_t *p, uint32_t len, uint32_t rxd1) {
 // Find the beacon / probe response in an RX buffer: at the offset the RXD groups give, else (the itlmt7925
 // rxParseFrame approach, kept as a fallback) by scanning for FC 0x80/0x50 with TA == BSSID
 void WTLWireless::mtkParseFrame(const uint8_t *p, uint32_t len) {
-    if (len < 32 + 36 + 2) return;
+    if (len < 32 + 24 + 2) return;
+    if (awdlRocActive || awdlScanRunning) awdlRocRxFrames++;
     uint32_t rxd1 = le32(p + 4), rxd2 = le32(p + 8);
     uint32_t off = rxFrameOffset(rxd1, rxd2);
+    if (off + 24 <= len && (p[off] & 0x0c) == 0) mgmtSub[(p[off] >> 4) & 0xf]++;
+    if (off + 36 <= len && ((p[off] & 0xfc) == 0xd0 || (p[off] & 0xfc) == 0xe0)) {
+        rxAwdlCheck(p, len, rxd1, p + off, len - off);
+        return;
+    }
+    if (len < 32 + 36 + 2) return;
     if (!isBeaconAt(p, len, off)) {
         bool found = false;
         for (off = 32; off + 38 <= len && off < 224; off++)
@@ -575,7 +627,7 @@ int WTLWireless::hwInit(bool keepMac) {
     uint8_t flt[72] = {};
     put16(flt + 4, 0x0c);                       // UNI_BAND_CONFIG_SET_MAC80211_RX_FILTER
     put16(flt + 6, 68);
-    put32(flt + 12, (1u << 31) | (1u << 6));    // fif
+    put32(flt + 12, (1u << 31) | (1u << 6));                            // FILTER_ENABLE | FIF_OTHER_BSS
     setNum("MtkW4RxFilter", (uint32_t)uniCmd(UNI_BAND_CONFIG, flt, sizeof(flt), false, nullptr, 0, nullptr));
     setNum("MtkW4RfcrAfterFilter", rr(rmacBase(0)));
     if (fwDead) { step("W4 fail: firmware stopped answering during hardware init"); return -1; }
@@ -609,6 +661,7 @@ int WTLWireless::domainStage() {
 // One firmware scan of every channel in the domain (mt7925_mcu_hw_scan): wildcard SSID, active where allowed.
 // Results arrive as beacons / probe responses on the data ring (bssNote), the end as event SCAN_DONE.
 int WTLWireless::scanStart() {
+    if (awdlRocActive) awdlAbortNow(true);
     static uint8_t sc[4 + 20 + 368 + 16 + 136 + 12];
     bzero(sc, sizeof(sc));
     uint8_t ch[48];
@@ -672,8 +725,26 @@ void WTLWireless::scanService() {
         cmKick = true;
         return;
     }
-    if (scanWanted && !fwDead && (joinState == 0 || joinState == 5)) {
+    if (scanWanted && !fwDead && !awdlScanRunning && (joinState == 0 || joinState == 5)) {
+        if (awdlShouldDeferScan()) {
+            // Answer OS/user scan from cache while AWDL is active so ScanManagerFamily doesn't stall 20s in Scan+Data.
+            if (userScanPending && scanEverDone && nBss > 0) {
+                scanWanted = false;
+                scanDeferAt = 0;
+                userScanPending = false;
+                userScanDoneAt = ticks;
+                publishScan();
+                if (feScanDone && fe.ctx) feScanDone(fe.ctx, 0, (uint32_t)nBss);
+                cmKick = true;
+                return;
+            }
+            if (!scanDeferAt) scanDeferAt = ticks ? ticks : 1;
+            return;
+        }
+        scanDeferAt = 0;
         scanWanted = false;
         scanStart();
+    } else if (!scanWanted) {
+        scanDeferAt = 0;
     }
 }
