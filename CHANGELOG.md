@@ -1,5 +1,18 @@
 # Changelog
 
+## AWDL / AirDrop (`awdl0`, opt-in via `mtkawdl=1`)
+
+Adds experimental Apple Wireless Direct Link (`awdl0`) and bidirectional AirDrop support for MediaTek MT7925 on macOS Tahoe 26 (`25G332`, gated by `MTK_HAS_AWDL` and disabled by default unless `mtkawdl=1` is passed in `boot-args`).
+
+- **Native AWDL Interface (`WTLWirelessAwdlIf`, `src/native/WTLWirelessAwdlIf.{hpp,cpp}`, `src/core/MtkCoreApi.h` v7/v8)**: Exposes AWDL capability bits, implements `role 6` (`awdl0`) over `IO80211AWDLProtocol` / `IO80211VirtualInterface` (`abi/25G332/`) when built with `MTK_HAS_AWDL=1` and booted with `mtkawdl=1`, handles Apple AWDL request slots (`490..557`), and bridges Action (`0x7f 00:17:f2 0x08`) and 802.11 Data frames to core ops v7/v8. Non-AWDL ABIs (`24H32`, `25G241`, `25G416`) build cleanly with `MTK_HAS_AWDL=0` and keep stubs.
+- **MT7925 Firmware & Multi-Channel Coexistence (`src/core/MtkNet.cpp`, `MtkJoin.cpp`, `MtkScan.cpp`, `MtkFw.cpp`)**: Brings up `AWDL_OM_IDX`, manages per-peer `STA_REC` entries, time-multiplexes home AP channel (`en1`) with AWDL channels (`ch 149` / `ch 6`) via `UNI_ROC` (`UNI_ROC_ACQUIRE` / `UNI_ROC_ABORT`) and `sendNullPm()`, and defers scans during active transfers. Non-AWDL paths remain unchanged when AWDL is disabled.
+- **Peer Schedule Sync, 802.11 Data & HW TX A-MPDU (`MtkNet.cpp`, `MtkBa.cpp`, `MtkJoin.cpp`)**: Decodes peer `0x04` Sync Parameters TLVs and G2 timestamps, encapsulates Apple `0x0403` LLC/SNAP frames (including A-MSDU RX unpack), negotiates TID 0 Block Ack (`ADDBA`/`DELBA` + RX reorder + HW TX aggregation), and uses `UNI_CMD_RA` (`UNI_RA_FIXED_RATE`) VHT 2SS MCS8 (`20 MHz`, SGI, LDPC) with `TXD1_FIXED_RATE=0` for hardware TX A-MPDU (`TXOP=94`).
+- **Tools & Docs**: Adds `tools/awdltune.c`, `tests/native/awdl_data_test.c`, and `docs/AWDL.md` / `docs/AWDL.zh-CN.md`.
+- **Verified on Lenovo Legion 5 Pro 16" (MT7925, macOS `25G332`) <-> iPhone AirDrop (~36–37 MB)**:
+  - Companion Mac Wi-Fi OFF (`~100%` duty): `3.26s` (`10.99 MB/s`) RX (`iPhone -> Legion`) and `3.41s` (`10.95 MB/s`) TX (`Legion -> iPhone`), `0` retransmitted bytes, `en1` infra kept alive.
+  - Separate Wi-Fi channels (`ch 153` + `ch 36`, `50%` duty): `8.75s` (`4.09 MB/s`) RX.
+  - Same `ch 36` network (`25%` RealTimeGroup duty): QUIC+HELLO `29–426 ms`, `20.9–21.5s` (`1.66–1.75 MB/s`) RX.
+
 ## 0.15.5 (2026-11-26): 5.9 GHz power limits, firmware command status
 
 Two small changes in the core, both taken from what mt76 changed in November 2026. The Wi-Fi menu part and the Bluetooth

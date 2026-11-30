@@ -14,6 +14,8 @@
 
 struct ether_addr;
 struct __mbuf;
+class IOSkywalkPacketBufferPool;
+class IOSkywalkPacketQueue;
 struct __ifnet;
 struct ifnet_init_eparams;
 struct nicproxy_info_s;
@@ -66,6 +68,7 @@ public:
 
     struct RegistrationInfo;   // opaque 0x130-byte block (version 1, size 0x130, MAC at +0x108)
     IOReturn initRegistrationInfo(RegistrationInfo* info, uint32_t version, unsigned long size);   // exported: __ZN26IOSkywalkEthernetInterface20initRegistrationInfoEPNS_16RegistrationInfoEjm; called with (info, 1, 0x130) on a zeroed block
+    IOReturn registerEthernetInterface(const RegistrationInfo* info, IOSkywalkPacketQueue** queues, uint32_t count, IOSkywalkPacketBufferPool* txPool, IOSkywalkPacketBufferPool* rxPool, uint32_t flags);   // exported: __ZN26IOSkywalkEthernetInterface25registerEthernetInterfaceEPKNS_16RegistrationInfoEPP20IOSkywalkPacketQueuejP25IOSkywalkPacketBufferPoolS7_j; registers a virtual/ethernet interface with Skywalk
 
 protected:
     uint8_t iOSkywalkEthernetInterfaceOpaque[0x120 - sizeof(IOSkywalkNetworkInterface)];   // ivars of Apple's class: layout not determined

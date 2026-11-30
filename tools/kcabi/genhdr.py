@@ -36,17 +36,21 @@ CLASSES = {
     'IOSkywalkEthernetInterface': dict(parent='IOSkywalkNetworkInterface', include='"IOSkywalkNetworkInterface.h"',
                                        children=['IO80211SkywalkInterface']),
     'IO80211SkywalkInterface': dict(parent='IOSkywalkEthernetInterface', include='"IOSkywalkEthernetInterface.h"',
-                                    children=['IO80211InfraInterface', 'AppleBCMWLANSkywalkInterface']),
+                                    children=['IO80211InfraInterface', 'IO80211VirtualInterface', 'AppleBCMWLANSkywalkInterface']),
     'IO80211InfraInterface': dict(parent='IO80211SkywalkInterface', include='"IO80211SkywalkInterface.h"',
                                   children=['IO80211InfraProtocol', 'AppleBCMWLANSkywalkInterface']),
     'IO80211InfraProtocol': dict(parent='IO80211InfraInterface', include='"IO80211InfraInterface.h"',
                                  children=['AppleBCMWLANInfraProtocol', 'AppleBCMWLANSkywalkInterface']),
+    'IO80211VirtualInterface': dict(parent='IO80211SkywalkInterface', include='"IO80211SkywalkInterface.h"',
+                                    children=['IO80211AWDLProtocol', 'AppleBCMWLANProximityInterface']),
+    'IO80211AWDLProtocol': dict(parent='IO80211VirtualInterface', include='"IO80211VirtualInterface.h"',
+                                children=['AppleBCMWLANProximityInterface']),
     'IO80211Controller': dict(parent='IOEthernetController', include='<IOKit/network/IOEthernetController.h>',
                               children=['AppleBCMWLANCore']),
 }
 ORDER = ['IOSkywalkInterface', 'IO80211WorkQueue', 'IO80211CommandGate', 'IOSkywalkNetworkInterface',
          'IOSkywalkEthernetInterface', 'IO80211SkywalkInterface', 'IO80211InfraInterface', 'IO80211InfraProtocol',
-         'IO80211Controller']
+         'IO80211VirtualInterface', 'IO80211AWDLProtocol', 'IO80211Controller']
 # classes whose instance size the kext's runtime guard checks (abi.json); all must be in sizes.txt
 GUARD_CLASSES = ['IO80211Controller', 'IO80211WorkQueue', 'IO80211CommandGate', 'IOSkywalkInterface',
                  'IOSkywalkNetworkInterface', 'IOSkywalkEthernetInterface', 'IO80211SkywalkInterface',
@@ -61,6 +65,9 @@ STATICS = {
         ('__ZN26IOSkywalkEthernetInterface20initRegistrationInfoEPNS_16RegistrationInfoEjm',
          'IOReturn initRegistrationInfo(RegistrationInfo* info, uint32_t version, unsigned long size);',
          'called with (info, 1, 0x130) on a zeroed block'),
+        ('__ZN26IOSkywalkEthernetInterface25registerEthernetInterfaceEPKNS_16RegistrationInfoEPP20IOSkywalkPacketQueuejP25IOSkywalkPacketBufferPoolS7_j',
+         'IOReturn registerEthernetInterface(const RegistrationInfo* info, IOSkywalkPacketQueue** queues, uint32_t count, IOSkywalkPacketBufferPool* txPool, IOSkywalkPacketBufferPool* rxPool, uint32_t flags);',
+         'registers a virtual/ethernet interface with Skywalk'),
     ],
     'IO80211SkywalkInterface': [
         ('__ZN23IO80211SkywalkInterface16getInterfaceRoleEv', 'uint32_t getInterfaceRole();', 'compared with 1 by Apple\'s driver'),
@@ -68,6 +75,12 @@ STATICS = {
         ('__ZN23IO80211SkywalkInterface14getInterfaceIdEv', 'uint32_t getInterfaceId();', 'queue factories take it as ifId'),
         ('__ZN23IO80211SkywalkInterface12getWorkQueueEv', 'IO80211WorkQueue* getWorkQueue();', 'the interface\'s work queue'),
         ('__ZN23IO80211SkywalkInterface14setInterfaceIdEj', 'void setInterfaceId(uint32_t id);', 'set before start'),
+        ('__ZN23IO80211SkywalkInterface10getBSDNameEv', 'const char* getBSDName();', 'BSD interface name'),
+    ],
+    'IO80211VirtualInterface': [
+        ('__ZN23IO80211VirtualInterface11bpfTapInputEP6__mbufjPvm',
+         'void bpfTapInput(__mbuf *m, uint32_t dlt, void *hdr, unsigned long hdrLen);',
+         'injects an AWDL action frame (dlt=0xc, hdr=0x48-byte apple80211_act_frm_hdr) into IO80211AWDLPeerManager'),
     ],
     'IO80211InfraInterface': [
         ('__ZN21IO80211InfraInterface30registerInfraEthernetInterfaceEPN26IOSkywalkEthernetInterface16RegistrationInfoEPP20IOSkywalkPacketQueuejP25IOSkywalkPacketBufferPoolS7_',
@@ -235,8 +248,8 @@ def parse_method(dem):
 
 
 def ret_for(name, params, const, cls=None):
-    if name == 'init' and len(params) == 2 and 'ether_addr' in params[1]:
-        return 'bool', 'init(provider, address) returns bool'
+    if name == 'init' and len(params) >= 2 and 'ether_addr' in params[1]:
+        return 'bool', 'init(provider, address, ...) returns bool'
     if name in ('setLinkState', 'setLinkStateInternal') and len(params) >= 4:
         return 'bool', 'returns a success flag'
     if name == 'setHardwareAddress':
@@ -525,8 +538,8 @@ def implemented_in(srcs, cls):
     return out
 
 
-def render_stubs(texts, cls, custom, info):
-    slots = pure_slots(texts, ['IO80211SkywalkInterface', 'IO80211InfraInterface', 'IO80211InfraProtocol'])
+def render_stubs(texts, cls, custom, info, classes=('IO80211SkywalkInterface', 'IO80211InfraInterface', 'IO80211InfraProtocol'), macro='MTK_IFACE', tag='S'):
+    slots = pure_slots(texts, classes)
     seen, uniq = set(), []
     for s in slots:                       # a pure slot redeclared by a derived header appears twice: keep the first
         if s[2] not in seen:
@@ -535,15 +548,15 @@ def render_stubs(texts, cls, custom, info):
     o = ['// GENERATED by tools/kcabi/genhdr.py (build %s) from the interface headers. Do not edit by hand.' % info['build'],
          '// %d pure virtuals the Family routes requests to. Every one is declared on %s; the ones the kext implements' % (len(uniq), cls),
          '// by hand are left out of the definitions (detected from the source files given to genhdr.py).',
-         '#ifdef MTK_IFACE_DECLS']
+         '#ifdef %s_DECLS' % macro]
     for slot, ret, name, params in uniq:
         o.append('    %s %s(%s) override;   // slot %d' % (ret, name, params, slot))
     o.append('#endif')
-    o.append('#ifdef MTK_IFACE_DEFS')
+    o.append('#ifdef %s_DEFS' % macro)
     for slot, ret, name, params in uniq:
         if name in custom:
             continue
-        o.append('%s %s::%s(%s) { nativeCall(ctl, \'S\', %d); return kIOReturnUnsupported; }' % (ret, cls, name, params, slot))
+        o.append('%s %s::%s(%s) { nativeCall(ctl, \'%s\', %d); return kIOReturnUnsupported; }' % (ret, cls, name, params, tag, slot))
     o.append('#endif')
     return '\n'.join(o) + '\n', uniq
 
@@ -714,7 +727,7 @@ def cmd_check_native(d, cls, apple, src, flags):
 # --------------------------------------------------------------------------------------------------- main
 
 
-def cmd_gen(d, out, iface_class, impl):
+def cmd_gen(d, out, iface_class, impl, awdl_class=None, awdl_impl=()):
     texts, gens, sz, info = render_all(d)
     os.makedirs(out, exist_ok=True)
     for c in ORDER:
@@ -726,6 +739,15 @@ def cmd_gen(d, out, iface_class, impl):
     stubs, uniq = render_stubs(texts, iface_class, custom, info)
     open(os.path.join(out, 'iface_stubs.inc'), 'w').write(stubs)
     print('iface_stubs.inc: %d pure slots, %d implemented by hand' % (len(uniq), len([u for u in uniq if u[2] in custom])))
+    if awdl_class:
+        acustom = implemented_in(awdl_impl, awdl_class) if awdl_impl else set()
+        astubs, auniq = render_stubs(
+            texts, awdl_class, acustom, info,
+            classes=('IO80211SkywalkInterface', 'IO80211VirtualInterface', 'IO80211AWDLProtocol'),
+            macro='MTK_AWDL', tag='A',
+        )
+        open(os.path.join(out, 'awdl_stubs.inc'), 'w').write(astubs)
+        print('awdl_stubs.inc: %d pure slots, %d implemented by hand' % (len(auniq), len([u for u in auniq if u[2] in acustom])))
     json.dump(abi_json(sz, info), open(os.path.join(out, 'abi.json'), 'w'), indent=2)
     print('abi.json: build %s %s, %d class sizes' % (info['build'], info['xnu'], len(GUARD_CLASSES)))
     return 0
@@ -739,6 +761,8 @@ def main(argv):
         out = os.path.abspath(argv[2])
         iface_class = 'WTLWirelessNativeIf'
         impl = []
+        awdl_class = 'WTLWirelessAwdlIf'
+        awdl_impl = []
         rest = argv[3:]
         while rest:
             if rest[0] == '--iface-class':
@@ -748,9 +772,16 @@ def main(argv):
                 while rest and not rest[0].startswith('--'):
                     impl.append(rest[0])
                     rest = rest[1:]
+            elif rest[0] == '--awdl-class':
+                awdl_class, rest = rest[1], rest[2:]
+            elif rest[0] == '--awdl-impl':
+                rest = rest[1:]
+                while rest and not rest[0].startswith('--'):
+                    awdl_impl.append(rest[0])
+                    rest = rest[1:]
             else:
                 sys.exit('unknown option ' + rest[0])
-        return cmd_gen(d, out, iface_class, impl)
+        return cmd_gen(d, out, iface_class, impl, awdl_class, awdl_impl)
     if cmd == 'check':
         return cmd_check(d, os.path.abspath(argv[2]))
     if cmd == 'check-native':

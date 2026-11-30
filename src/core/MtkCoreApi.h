@@ -122,6 +122,8 @@ struct mtk_core_ops_v2 {
 // that comes in after the fallback is refused for the whole boot. A claimed front end that gives up must still send
 // MTK_CORE_FE_DECLINED, so the fallback does not wait out the window. An older core ignores the claim.
 #define MTK_CORE_FE_CLAIM    "mtk-core-fe-claim"
+// Notify core of an AWDL peer add (param2 != 0) or remove (param2 == 0) with 6-byte MAC in param1. Gate held.
+#define MTK_CORE_AWDL_PEER   "mtk-core-awdl-peer"
 
 // MTK_FE_ETHERNET / MTK_FE_NATIVE are in MtkUserApi.h (mtk_status.front_end reports the same value).
 // set_mode flags: MTK_FE_KEEP_AUTOOPEN keeps the allow-listed open-network fallback while the native front end has no
@@ -256,6 +258,52 @@ struct mtk_core_ops_v6 {
     int (*get_link_chan)(void *core, struct mtk_chan *out);
     // Scan results keep get_bss: the core scans 2.4 and 5 GHz only, so mtk_bss_info.channel is still unambiguous.
     // A band there comes with the 6 GHz scan.
+};
+
+// ---- version 7 (AWDL Stage 2): over-the-air AWDL action frames and social-channel dwell -----------------------------
+// MTK_CORE_OPS_V7 returns a struct mtk_core_ops_v7 whose first member is the v6 table (version 7 in it) and accepts
+// struct mtk_fe_callbacks_v3 with version MTK_CORE_API_V7.
+#define MTK_CORE_OPS_V7      "mtk-core-ops-v7"
+#define MTK_CORE_API_V7      7
+
+struct mtk_fe_callbacks_v3 {
+    struct mtk_fe_callbacks_v2 v2;   // v2.v1.version = MTK_CORE_API_V7, v2.v1.size = sizeof(this)
+    // Called on core work loop gate when an 802.11 Apple AWDL Action frame (0x7f 00:17:f2 0x08) arrives.
+    // body starts at 0x7f (24-byte 802.11 header already stripped). Must not sleep or call back into core.
+    void (*rx_action)(void *ctx, const uint8_t sa[6], const uint8_t *body, uint32_t body_len,
+                      uint8_t channel, int8_t rssi);
+};
+
+struct mtk_core_ops_v7 {
+    struct mtk_core_ops_v6 v6;
+    // Configure AWDL MAC and enable/disable AWDL RX/dwell. Gate held. 0 on success.
+    int (*awdl_set_state)(void *core, int enabled, const uint8_t mac[6], uint8_t social_ch);
+    // Queue one raw 802.11 AWDL Action frame (starts with 24-byte 802.11 MAC header, FC 0x00d0)
+    // to transmit on `channel` (0 = current channel). Gate held, non-blocking. 0 on success.
+    int (*awdl_tx_action)(void *core, const uint8_t *frame, uint32_t len, uint8_t channel);
+    // Read monotonic microsecond timestamp for AWDL phy_tx_time / target_tx_time. Any thread.
+    uint64_t (*awdl_time_us)(void *core);
+};
+
+// ---- version 8 (AWDL Stage 3): over-the-air AWDL Data frame encapsulation/decapsulation -----------------------------
+// MTK_CORE_OPS_V8 returns a struct mtk_core_ops_v8 whose first member is the v7 table (version 8 in it) and accepts
+// struct mtk_fe_callbacks_v4 with version MTK_CORE_API_V8.
+#define MTK_CORE_OPS_V8      "mtk-core-ops-v8"
+#define MTK_CORE_API_V8      8
+
+struct mtk_fe_callbacks_v4 {
+    struct mtk_fe_callbacks_v3 v3;   // v3.v2.v1.version = MTK_CORE_API_V8, v3.v2.v1.size = sizeof(this)
+    // Called on core work loop gate when an 802.11 Apple AWDL Data frame arrives (already decapsulated into a
+    // 14-byte Ethernet header + payload: DA[6], SA[6], EtherType[2], payload). Must not sleep or call into core.
+    void (*rx_awdl_data)(void *ctx, const uint8_t *eth_frame, uint32_t len);
+};
+
+struct mtk_core_ops_v8 {
+    struct mtk_core_ops_v7 v7;
+    // Queue one Ethernet frame (14-byte DA/SA/EtherType + payload, len <= 1514) to be encapsulated into an
+    // 802.11 Apple AWDL Data frame and transmitted on an active AWDL channel. Gate held.
+    // Returns MTK_TX_OK, MTK_TX_STALL, or MTK_TX_DROPPED.
+    int (*awdl_tx_data)(void *core, const uint8_t *eth_frame, uint32_t len);
 };
 
 #ifdef __cplusplus

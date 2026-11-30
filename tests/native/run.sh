@@ -7,4 +7,6 @@ cd "$(dirname "$0")"
 OUT=../out/tests; [ -d ../../src/native ] && OUT=../../out/tests   # beside the sources, or in tests/native/ of the bundle repo
 mkdir -p "$OUT"
 clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=undefined chanspec_test.c -o "$OUT/chanspec_test"
+clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=undefined awdl_data_test.c -o "$OUT/awdl_data_test"
 "$OUT/chanspec_test"
+"$OUT/awdl_data_test"

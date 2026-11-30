@@ -247,8 +247,11 @@ public:
 };
 #define kIODMACommandOutputHost64 0
 
-// ---- logging, time, boot args, kernel services
+// ---- logging, allocation, time, boot args, kernel services
 inline void IOLog(const char *, ...) {}
+inline void *IOMalloc(size_t sz) { return malloc(sz); }
+inline void *IOMallocZero(size_t sz) { return calloc(1, sz); }
+inline void IOFree(void *p, size_t) { free(p); }
 void IOSleep(unsigned ms);
 void IODelay(unsigned us);
 inline void clock_get_uptime(uint64_t *t) { *t = hw_uptime(); }

@@ -23,6 +23,7 @@ class IO80211NetworkPacket;
 class IO80211Peer;
 class IO80211PeerManager;
 class IO80211ScanManager;
+class IO80211VirtualInterface;
 class IO80211WorkQueue;
 class IOSkywalkPacketBufferPool;
 class IOSkywalkPacketQueue;
@@ -208,6 +209,9 @@ public:
     uint32_t getInterfaceId();   // exported: __ZN23IO80211SkywalkInterface14getInterfaceIdEv; queue factories take it as ifId
     IO80211WorkQueue* getWorkQueue();   // exported: __ZN23IO80211SkywalkInterface12getWorkQueueEv; the interface's work queue
     void setInterfaceId(uint32_t id);   // exported: __ZN23IO80211SkywalkInterface14setInterfaceIdEj; set before start
+    void setParentInterface(IO80211VirtualInterface* parent);   // exported: __ZN23IO80211SkywalkInterface18setParentInterfaceEP23IO80211VirtualInterface
+    void setLowLatencyEnabled(bool enable);   // exported: __ZN23IO80211SkywalkInterface20setLowLatencyEnabledEb
+    const char* getBSDName();   // exported: __ZN23IO80211SkywalkInterface10getBSDNameEv; BSD interface name
 
 protected:
     uint8_t iO80211SkywalkInterfaceOpaque[0x128 - sizeof(IOSkywalkEthernetInterface)];   // ivars of Apple's class: layout not determined
