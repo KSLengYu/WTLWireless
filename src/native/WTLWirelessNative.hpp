@@ -21,6 +21,8 @@
 #include <IOKit/IOTimerEventSource.h>
 
 class WTLWirelessNativeIf;
+class WTLWirelessAwdlIf;
+struct apple80211_virt_if_create_data;
 
 class WTLWirelessNative : public IO80211Controller {
     OSDeclareDefaultStructors(WTLWirelessNative)
@@ -29,6 +31,8 @@ public:
     IOService *probe(IOService *provider, SInt32 *score) override;
     bool start(IOService *provider) override;
     void declineCore(IOService *provider, const char *why);   // MTK_CORE_FE_DECLINED after a claim (0.4.10)
+    void systemWillShutdown(IOOptionBits specifier) override;
+    bool willTerminate(IOService *provider, IOOptionBits options) override;
     void stop(IOService *provider) override;
     void free() override;
     IOReturn selectMedium(const IONetworkMedium *medium) override;
@@ -59,10 +63,16 @@ public:
     const mtk_core_ops_v4 *coreOps4() const { return ops4; }   // null on a v3 core (0.10.0): no set_mac
     const mtk_core_ops_v5 *coreOps5() const { return ops5; }   // null before core 0.12.1: no rate details, no country
     const mtk_core_ops_v6 *coreOps6() const { return ops6; }   // null before core 0.13.0: no chip info, no channel bands
+    const mtk_core_ops_v7 *coreOps7() const { return ops7; }   // null before AWDL Stage 2: no AWDL TX/RX ops
+    const mtk_core_ops_v8 *coreOps8() const { return ops8; }   // null before AWDL Stage 3: no AWDL Data TX/RX ops
     const mtk_chip_info &chip() const { return chipInfo; }     // from the core, or the MT7925 values an older core implies
     void *coreHandle() const { return core; }
     IOWorkLoop *coreLoop() const { return provLoop; }
     const uint8_t *stationAddress() const { return mac; }
+#if MTK_HAS_AWDL
+    WTLWirelessAwdlIf *awdlInterface() const { return awdlIf; }
+    IOReturn createAwdlInterface(apple80211_virt_if_create_data *data);
+#endif
 
 private:
     static IOReturn gatedSetCountry(OSObject *owner, void *rc, void *, void *, void *);
@@ -70,12 +80,18 @@ private:
     bool makeFaultReporter(IOService *owner);
     void startCapturePipes(IOService *owner);   // after the interface bound the core: CCDataPipe::start creates the notify timer
     bool makeInterface();
+    void quiesceFrontEnd();
     void dropInterface();
+#if MTK_HAS_AWDL
+    void dropAwdlInterface();
+#endif
 
     const mtk_core_ops_v3 *ops = nullptr;
     const mtk_core_ops_v4 *ops4 = nullptr;
     const mtk_core_ops_v5 *ops5 = nullptr;
     const mtk_core_ops_v6 *ops6 = nullptr;
+    const mtk_core_ops_v7 *ops7 = nullptr;
+    const mtk_core_ops_v8 *ops8 = nullptr;
     mtk_chip_info chipInfo = {};
     void *core = nullptr;
     IOWorkLoop *provLoop = nullptr;         // the core's work loop (retained)
@@ -89,6 +105,10 @@ private:
     CCFaultReporter *ccFault = nullptr;
     IO80211FaultReporter *fault = nullptr;
     WTLWirelessNativeIf *iface = nullptr;
+#if MTK_HAS_AWDL
+    WTLWirelessAwdlIf *awdlIf = nullptr;
+#endif
+    bool awdlEnabled = false;
     uint8_t mac[6] = {};
     uint32_t powerState = 0;                // what userland last set (apple80211_power_data +8)
     uint8_t countryCode[3] = {'X', 'Z', 0}; // Apple's "unknown country" code until the core's domain is published

@@ -37,6 +37,7 @@ public:
     bool init() override;
     void free() override;
     void stop(IOService *provider) override;
+    void prepareForShutdown();
     IOReturn enable(uint32_t options) override;
     IOReturn disable(uint32_t options) override;
     void setInterfaceEnable(bool enabled) override;
@@ -65,6 +66,12 @@ public:
     uint32_t submitPackets(IOSkywalkPacket *const *packets, uint32_t count);
     static void tick(OSObject *owner, IOTimerEventSource *);
 
+#if MTK_HAS_AWDL
+    IOReturn getHT_CAPABILITY(apple80211_ht_capability* a1) override;
+    IOReturn getCHANNELS_INFO(apple80211_channels_info* a1) override;
+    IOReturn getVHT_CAPABILITY(apple80211_vht_capability* a1) override;
+    IOReturn setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data* a1) override;
+#endif
 #define MTK_IFACE_DECLS
 #include "iface_stubs.inc"
 #undef MTK_IFACE_DECLS
@@ -87,6 +94,11 @@ private:
     static void cbTxSpace(void *ctx);
     static void cbScanDone(void *ctx, int status, uint32_t count);
     static void cbJoinResult(void *ctx, int result, const uint8_t bssid[6]);
+#if MTK_HAS_AWDL
+    static void cbRxAction(void *ctx, const uint8_t sa[6], const uint8_t *body, uint32_t bodyLen,
+                           uint8_t channel, int8_t rssi);
+    static void cbRxAwdlData(void *ctx, const uint8_t *ethFrame, uint32_t len);
+#endif
     static IOReturn gatedTx(OSObject *owner, void *arg, void *, void *, void *);
     static IOReturn gatedSetEnabled(OSObject *owner, void *arg, void *, void *, void *);
     static IOReturn gatedSetMode(OSObject *owner, void *arg, void *flags, void *, void *);
@@ -101,6 +113,8 @@ private:
     const mtk_core_ops_v4 *ops4 = nullptr;   // the same table as ops, with set_mac (version 4 of the core API)
     const mtk_core_ops_v5 *ops5 = nullptr;   // the same table again, with the rate details (version 5, core 0.12.1)
     const mtk_core_ops_v6 *ops6 = nullptr;   // and with chip facts and channel bands (version 6, core 0.13.0)
+    const mtk_core_ops_v7 *ops7 = nullptr;   // and with AWDL Stage 2 ops (version 7)
+    const mtk_core_ops_v8 *ops8 = nullptr;   // and with AWDL Stage 3 Data ops (version 8)
     bool linkChan(mtk_chan *c);
     bool rateInfo(mtk_rate_info *r);
     void *core = nullptr;
@@ -184,7 +198,9 @@ private:
     uint32_t pendingCount = 0;
     uint32_t rxHead = 0, rxTail = 0;
     uint16_t headroom = 0;
+    void stopTimersSafely();
     bool bound = false, dpEnabled = false;
+    volatile bool stopping = false;
     // flagged from the core gate, applied from the tick
     bool radioUp = false, linkDirty = false, txSpace = false, txPendingFull = false, scanDone = false, joinDone = false;
     uint64_t radioSpeed = 0;

@@ -13,10 +13,14 @@
     IOReturn getGUARD_INTERVAL(apple80211_guard_interval_data* a1) override;   // slot 478
     IOReturn getMCS(apple80211_mcs_data* a1) override;   // slot 479
     IOReturn getPOWER_DEBUG_INFO(apple80211_power_debug_info* a1) override;   // slot 480
+#if !MTK_HAS_AWDL
     IOReturn getHT_CAPABILITY(apple80211_ht_capability* a1) override;   // slot 481
+#endif
     IOReturn getMCS_VHT(apple80211_mcs_vht_data* a1) override;   // slot 482
+#if !MTK_HAS_AWDL
     IOReturn getCHANNELS_INFO(apple80211_channels_info* a1) override;   // slot 483
     IOReturn getVHT_CAPABILITY(apple80211_vht_capability* a1) override;   // slot 484
+#endif
     IOReturn getROAM_PROFILE(apple80211_roam_profile_all_bands* a1) override;   // slot 485
     IOReturn getCHIP_COUNTER_STATS(apple80211_chip_stats* a1) override;   // slot 486
     IOReturn getDBG_GUARD_TIME_PARAMS(apple80211_dbg_guard_time_params* a1) override;   // slot 487
@@ -90,7 +94,9 @@
     IOReturn setIE(apple80211_ie_data* a1) override;   // slot 555
     IOReturn setWOW_TEST(apple80211_wow_test_data* a1) override;   // slot 556
     IOReturn setCLEAR_PMKSA_CACHE(void* a1) override;   // slot 557
+#if !MTK_HAS_AWDL
     IOReturn setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data* a1) override;   // slot 558
+#endif
     IOReturn setHT_CAPABILITY(apple80211_ht_capability* a1) override;   // slot 559
     IOReturn setOFFLOAD_ARP(apple80211_offload_arp_data* a1) override;   // slot 560
     IOReturn setOFFLOAD_NDP(apple80211_offload_ndp_data* a1) override;   // slot 561
@@ -206,9 +212,11 @@
 #ifdef MTK_IFACE_DEFS
 IOReturn WTLWirelessNativeIf::getTXPOWER(apple80211_txpower_data* a1) { nativeCall(ctl, 'S', 473); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::getPOWER_DEBUG_INFO(apple80211_power_debug_info* a1) { nativeCall(ctl, 'S', 480); return kIOReturnUnsupported; }
+#if !MTK_HAS_AWDL
 IOReturn WTLWirelessNativeIf::getHT_CAPABILITY(apple80211_ht_capability* a1) { nativeCall(ctl, 'S', 481); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::getCHANNELS_INFO(apple80211_channels_info* a1) { nativeCall(ctl, 'S', 483); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::getVHT_CAPABILITY(apple80211_vht_capability* a1) { nativeCall(ctl, 'S', 484); return kIOReturnUnsupported; }
+#endif
 IOReturn WTLWirelessNativeIf::getROAM_PROFILE(apple80211_roam_profile_all_bands* a1) { nativeCall(ctl, 'S', 485); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::getCHIP_COUNTER_STATS(apple80211_chip_stats* a1) { nativeCall(ctl, 'S', 486); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::getDBG_GUARD_TIME_PARAMS(apple80211_dbg_guard_time_params* a1) { nativeCall(ctl, 'S', 487); return kIOReturnUnsupported; }
@@ -276,7 +284,9 @@ IOReturn WTLWirelessNativeIf::setAP_MODE(apple80211_apmode_data* a1) { nativeCal
 IOReturn WTLWirelessNativeIf::setIE(apple80211_ie_data* a1) { nativeCall(ctl, 'S', 555); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setWOW_TEST(apple80211_wow_test_data* a1) { nativeCall(ctl, 'S', 556); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setCLEAR_PMKSA_CACHE(void* a1) { nativeCall(ctl, 'S', 557); return kIOReturnUnsupported; }
+#if !MTK_HAS_AWDL
 IOReturn WTLWirelessNativeIf::setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data* a1) { nativeCall(ctl, 'S', 558); return kIOReturnUnsupported; }
+#endif
 IOReturn WTLWirelessNativeIf::setHT_CAPABILITY(apple80211_ht_capability* a1) { nativeCall(ctl, 'S', 559); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setOFFLOAD_ARP(apple80211_offload_arp_data* a1) { nativeCall(ctl, 'S', 560); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setOFFLOAD_NDP(apple80211_offload_ndp_data* a1) { nativeCall(ctl, 'S', 561); return kIOReturnUnsupported; }

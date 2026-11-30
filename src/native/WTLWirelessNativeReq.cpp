@@ -195,20 +195,26 @@ IOReturn WTLWirelessNativeIf::setINFRA_ENUMERATED(apple80211_infra_enumerated *d
 // apple80211_sup_channel_data: u32 version (1), u32 count, then 12-byte apple80211_channel entries {version 1, channel, flags};
 // the channels come from the core's regulatory domain (every entry is one the core scans and joins)
 namespace {
-IOReturn fillChannels(const mtk_core_ops_v3 *ops, const mtk_core_ops_v6 *ops6, void *core, void *d) {
-    if (!d) return kIOReturnBadArgument;
-    mtk_chan list[64];
+uint32_t readCoreChannels(const mtk_core_ops_v3 *ops, const mtk_core_ops_v6 *ops6, void *core, mtk_chan *list, uint32_t max) {
     uint32_t n = 0;
     if (ops6) {
-        if (ops6->get_channels2(core, list, 64, &n) != 0) n = 0;
-    } else {
+        if (ops6->get_channels2(core, list, max, &n) != 0) n = 0;
+    } else if (ops) {
         uint8_t old[64];
-        if (ops->get_channels(core, old, sizeof(old), &n) != 0) n = 0;
+        uint32_t cap = max < sizeof(old) ? max : (uint32_t)sizeof(old);
+        if (ops->get_channels(core, old, cap, &n) != 0) n = 0;
         for (uint32_t i = 0; i < n; i++) {
             list[i].band = old[i] > 14 ? MTK_CHAN_5G : MTK_CHAN_2G;
             list[i].chan = old[i];
         }
     }
+    return n > max ? max : n;
+}
+
+IOReturn fillChannels(const mtk_core_ops_v3 *ops, const mtk_core_ops_v6 *ops6, void *core, void *d) {
+    if (!d) return kIOReturnBadArgument;
+    mtk_chan list[64];
+    const uint32_t n = readCoreChannels(ops, ops6, core, list, 64);
     uint32_t k = 0;
     for (uint32_t i = 0; i < n && i < 64; i++) {
         const uint32_t band = bandFlag(list[i].band);
@@ -233,6 +239,72 @@ IOReturn WTLWirelessNativeIf::getHW_SUPPORTED_CHANNELS(apple80211_sup_channel_da
     nativeCall(ctl, 'S', MTK_SLOT(496, 492));
     return fillChannels(ops, ops6, core, d);
 }
+
+#if MTK_HAS_AWDL
+// apple80211_channels_info (0xcf, 0x2720 bytes): IO80211AWDLPeerManager::configureValidAWDLChannels
+// inspects the parallel per-channel arrays to select 5 GHz AWDL social channels (149 / 44).
+IOReturn WTLWirelessNativeIf::getCHANNELS_INFO(apple80211_channels_info *d) {
+    nativeCall(ctl, 'S', 483);
+    if (!d) return kIOReturnBadArgument;
+    mtk_chan list[64];
+    const uint32_t n = readCoreChannels(ops, ops6, core, list, 64);
+    bzero(d, 0x2720);
+    store<uint32_t>(d, 0x00, 1);
+    store<uint32_t>(d, 0x04, 1);
+    uint16_t k = 0;
+    uint8_t *base = (uint8_t *)d;
+    for (uint32_t i = 0; i < n && k < 400; i++) {
+        const uint8_t b = list[i].band;
+        const uint16_t ch16 = list[i].chan;
+        if (!bandFlag(b) || !ch16 || ch16 > 255) continue;
+        const uint8_t c = (uint8_t)ch16;
+        const bool is5g = (b == MTK_CHAN_5G);
+        const bool isDfs = is5g && c >= 52 && c <= 144;
+        store<uint16_t>(d, 0x000e + 2u * k, (uint16_t)((is5g ? 0xd000u : 0x1000u) | c));
+        base[0x032e + k] = c;
+        base[0x04be + k] = 1;
+        base[0x07de + k] = 1;
+        base[0x096e + k] = 1;
+        base[0x0afe + k] = is5g ? 1 : 0;
+        base[0x1aa0 + k] = isDfs ? 1 : 0;
+        k++;
+    }
+    store<uint16_t>(d, 0x000c, k);
+    return kIOReturnSuccess;
+}
+
+// apple80211_ht_capability (0x9a): +0x04..+0x1f carries the 28-byte 802.11n HT Capabilities IE (0x2d, 0x1a, ...).
+IOReturn WTLWirelessNativeIf::getHT_CAPABILITY(apple80211_ht_capability *d) {
+    nativeCall(ctl, 'S', 481);
+    if (!d) return kIOReturnBadArgument;
+    bzero(d, 0x20);
+    store<uint32_t>(d, 0x00, 1);
+    uint8_t *ie = (uint8_t *)d + 4;
+    ie[0] = 0x2d;                               // WLAN_EID_HT_CAP
+    ie[1] = 0x1a;                               // len 26
+    ie[2] = 0x6f;                               // HT Cap Info: LDPC + 20/40 + SGI20/40
+    ie[3] = 0x01;
+    ie[4] = 0x1b;                               // A-MPDU params: 64 KB max, 8 us spacing
+    ie[5] = 0xff;                               // 2 spatial streams MCS 0..15
+    ie[6] = 0xff;
+    return kIOReturnSuccess;
+}
+
+// apple80211_vht_capability (0xd6): +0x04..+0x11 carries the 14-byte 802.11ac VHT Capabilities IE (0xbf, 0x0c, ...).
+IOReturn WTLWirelessNativeIf::getVHT_CAPABILITY(apple80211_vht_capability *d) {
+    nativeCall(ctl, 'S', 484);
+    if (!d) return kIOReturnBadArgument;
+    bzero(d, 0x12);
+    store<uint32_t>(d, 0x00, 1);
+    uint8_t *ie = (uint8_t *)d + 4;
+    ie[0] = 0xbf;                               // WLAN_EID_VHT_CAP
+    ie[1] = 0x0c;                               // len 12
+    store<uint32_t>(ie, 0x02, 0x03800032u);     // 80 MHz SGI + RX LDPC + max AMPDU
+    store<uint16_t>(ie, 0x06, 0xfffau);         // 2 streams MCS 0..9 RX
+    store<uint16_t>(ie, 0x0a, 0xfffau);         // 2 streams MCS 0..9 TX
+    return kIOReturnSuccess;
+}
+#endif
 
 // Slot 470 on 25G241: setMacAddress(mloAddrArray&). The Family's IO80211MacAddressAgent builds the array on its stack
 // (link i = the address with byte 5 + i; the first six bytes are the address, which is what laobamac's Tahoe front end
@@ -803,6 +875,14 @@ void WTLWirelessNativeIf::serviceJoin() {
         finishJoin(false, bssid);
     }
 }
+
+#if MTK_HAS_AWDL
+// 0x5e VIRTUAL_IF_CREATE (slot 558): creates awdl0 (role 6) on demand for wifip2pd
+IOReturn WTLWirelessNativeIf::setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data *d) {
+    nativeCall(ctl, 'S', 558);
+    return ctl ? ctl->createAwdlInterface(d) : kIOReturnNotReady;
+}
+#endif
 
 // 0x22d DBRG_ENTROPY (slot 662, new on 25G241): the Family hands the driver entropy for its random generator; ours has no DRBG,
 // the bytes are accepted and dropped (a refusal is counted against the join path).

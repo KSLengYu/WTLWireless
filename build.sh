@@ -37,6 +37,13 @@ case "$ABI" in
   24*) ABIDEF="-DMTK_ABI_SEQUOIA=1"; GEN=sequoia ;;
   *)   ABIDEF=""; GEN=tahoe ;;
 esac
+if [ -f "abi/$ABI/IO80211AWDLProtocol.h" ]; then
+  ABIDEF="$ABIDEF -DMTK_HAS_AWDL=1"
+  NATIVE_SRCS="MtkNativeTrace WTLWirelessNative WTLWirelessNativeIf WTLWirelessNativeReq WTLWirelessAwdlIf"
+else
+  ABIDEF="$ABIDEF -DMTK_HAS_AWDL=0"
+  NATIVE_SRCS="MtkNativeTrace WTLWirelessNative WTLWirelessNativeIf WTLWirelessNativeReq"
+fi
 
 SDK=$(xcrun --sdk macosx --show-sdk-path)
 K=$SDK/System/Library/Frameworks/Kernel.framework/Headers
@@ -100,7 +107,7 @@ fi
 
 echo "=== native ($ABI, $GEN)"
 OBJS=""
-for s in MtkNativeTrace WTLWirelessNative WTLWirelessNativeIf WTLWirelessNativeReq; do
+for s in $NATIVE_SRCS; do
   clang++ $CXXFLAGS $ABIDEF -Iabi/$ABI -Isrc/core -Isrc/native -c src/native/$s.cpp -o out/obj/native/$s.o
   OBJS="$OBJS out/obj/native/$s.o"
 done

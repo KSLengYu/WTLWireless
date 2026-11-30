@@ -21,6 +21,10 @@
 //     are off unless asked for (boot-args mtknativelqm=1, mtknativecand=1), as the 24H32 reference never sent them
 #pragma once
 
+#ifndef MTK_HAS_AWDL
+#define MTK_HAS_AWDL 0
+#endif
+
 #if defined(MTK_ABI_SEQUOIA)
 #define MTK_SLOT(tahoe, sequoia) (sequoia)
 #define MTK_ABI_GENERATION "sequoia"

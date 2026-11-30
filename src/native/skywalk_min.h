@@ -35,7 +35,15 @@ public:
     IOReturn setRxChecksumInfo(uint32_t, uint16_t);
 };
 
+class IOSkywalkPacketBuffer;
+class IOSkywalkPacketDescriptor;
+class IOSkywalkPacketBufferDescriptor;
+class IOSkywalkMemorySegmentDescriptor;
+class IOSkywalkMemorySegment;
+
 class IOSkywalkPacketBufferPool : public OSObject {
+    OSDeclareAbstractStructors(IOSkywalkPacketBufferPool)
+
 public:
     // Six u32 copied 1:1 into the pool; the rest of Apple's 0x30-byte block is zero.
     struct PoolOptions {
@@ -47,11 +55,32 @@ public:
         uint32_t flags;          // +0x14  1 (bit 0 -> pool flag 0x20)
         uint8_t pad[0x30 - 6 * 4];
     };
+    /* 12 */ virtual void taggedRelease(const void *tag) const override;
+    /* 20 */ virtual void free() override;
+
     // __ZN25IOSkywalkPacketBufferPool8withNameEPKcP8OSObjectjPKNS_11PoolOptionsE; Apple passes packetType 1
     static IOSkywalkPacketBufferPool *withName(const char *name, OSObject *owner, uint32_t packetType, const PoolOptions *opts);
-    IOReturn allocatePacket(uint32_t type, IOSkywalkPacket **packet, uint32_t options);
-    void deallocatePacket(IOSkywalkPacket *packet);
+    /* 37 */ virtual bool initWithName(const char *name, void *owner, uint32_t packetType, const PoolOptions *opts);
+    /* 38 */ virtual bool initWithName(const char *name, OSObject *owner, uint32_t packetType, const PoolOptions *opts);
+    /* 39 */ virtual IOReturn allocatePacket(IOSkywalkPacket **packet, uint32_t options);
+    /* 40 */ virtual IOReturn allocatePacket(uint32_t type, IOSkywalkPacket **packet, uint32_t options);
+    /* 41 */ virtual IOReturn allocatePackets(uint32_t type, uint32_t *count, IOSkywalkPacket **packets, uint32_t options);
+    /* 42 */ virtual void deallocatePacket(IOSkywalkPacket *packet);
+    /* 43 */ virtual void deallocatePackets(IOSkywalkPacket **packets, uint32_t count);
+    /* 44 */ virtual void deallocatePacketList(IOSkywalkPacket *packet);
+    /* 45 */ virtual void deallocatePacketChain(uint64_t chain);
+    /* 46 */ virtual IOReturn allocatePacketBuffer(IOSkywalkPacketBuffer **buf, uint32_t options);
+    /* 47 */ virtual IOReturn allocatePacketBuffers(uint32_t *count, IOSkywalkPacketBuffer **bufs, uint32_t options);
+    /* 48 */ virtual void deallocatePacketBuffer(IOSkywalkPacketBuffer *buf);
+    /* 49 */ virtual void deallocatePacketBuffers(IOSkywalkPacketBuffer **bufs, uint32_t count);
+    /* 50 */ virtual IOReturn newPacket(IOSkywalkPacketDescriptor *desc, IOSkywalkPacket **packet);
+    /* 51 */ virtual IOReturn newPacketBuffer(IOSkywalkPacketBufferDescriptor *desc, IOSkywalkPacketBuffer **buf);
+    /* 52 */ virtual IOReturn newMemorySegment(IOSkywalkMemorySegmentDescriptor *desc, IOSkywalkMemorySegment **seg);
+
+protected:
+    uint8_t iOSkywalkPacketBufferPoolOpaque[0xc0 - sizeof(OSObject)];
 };
+static_assert(sizeof(IOSkywalkPacketBufferPool) == 0xc0, "IOSkywalkPacketBufferPool must be 0xc0 bytes");
 
 // IOSkywalkPacketQueue derives from IOEventSource (its vtable carries checkForWork, setWorkLoop, enable, disable).
 class IOSkywalkPacketQueue : public IOEventSource {};

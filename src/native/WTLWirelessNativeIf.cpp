@@ -3,6 +3,9 @@
 // See WTLWirelessNativeIf.hpp: lifecycle, pool and queues, the data path. Request handlers are in WTLWirelessNativeReq.cpp.
 #include "WTLWirelessNativeIf.hpp"
 #include "WTLWirelessNative.hpp"
+#if MTK_HAS_AWDL
+#include "WTLWirelessAwdlIf.hpp"
+#endif
 #include "MtkNativeTrace.hpp"
 #include <IOKit/IOLib.h>
 #include <pexpert/pexpert.h>
@@ -98,6 +101,8 @@ bool WTLWirelessNativeIf::startWithInfo(WTLWirelessNative *controller, IOSkywalk
     ops4 = controller->coreOps4();
     ops5 = controller->coreOps5();
     ops6 = controller->coreOps6();
+    ops7 = controller->coreOps7();
+    ops8 = controller->coreOps8();
     core = controller->coreHandle();
     coreLoop = controller->coreLoop();
     if (coreLoop) coreLoop->retain();
@@ -161,18 +166,22 @@ bool WTLWirelessNativeIf::startWithInfo(WTLWirelessNative *controller, IOSkywalk
 // Register as the core's front end (v3 callbacks) and claim the data path. set_callbacks takes the core gate itself; set_mode
 // needs it, so it goes through runAction. The auto-open fallback stays on until the native join path exists (stage D).
 bool WTLWirelessNativeIf::bindCore() {
-    mtk_fe_callbacks_v2 cb = {};
-    cb.v1.version = ops4 ? MTK_CORE_API_V4 : MTK_CORE_API_V3;
-    cb.v1.size = sizeof(cb);
-    cb.v1.ctx = this;
-    cb.v1.rx_alloc = cbRxAlloc;
-    cb.v1.rx = cbRx;
-    cb.v1.rx_flush = cbRxFlush;
-    cb.v1.link = cbLink;
-    cb.v1.tx_space = cbTxSpace;
-    cb.scan_done = cbScanDone;
-    cb.join_result = cbJoinResult;
-    if (ops->v2.v1.set_callbacks(core, &cb.v1) != 0) {
+    mtk_fe_callbacks_v4 cb = {};
+    cb.v3.v2.v1.version = ops8 ? MTK_CORE_API_V8 : ops7 ? MTK_CORE_API_V7 : ops4 ? MTK_CORE_API_V4 : MTK_CORE_API_V3;
+    cb.v3.v2.v1.size = ops8 ? sizeof(cb) : ops7 ? sizeof(cb.v3) : sizeof(cb.v3.v2);
+    cb.v3.v2.v1.ctx = this;
+    cb.v3.v2.v1.rx_alloc = cbRxAlloc;
+    cb.v3.v2.v1.rx = cbRx;
+    cb.v3.v2.v1.rx_flush = cbRxFlush;
+    cb.v3.v2.v1.link = cbLink;
+    cb.v3.v2.v1.tx_space = cbTxSpace;
+    cb.v3.v2.scan_done = cbScanDone;
+    cb.v3.v2.join_result = cbJoinResult;
+#if MTK_HAS_AWDL
+    cb.v3.rx_action = cbRxAction;
+    cb.rx_awdl_data = cbRxAwdlData;
+#endif
+    if (ops->v2.v1.set_callbacks(core, &cb.v3.v2.v1) != 0) {
         nativeTrace(ctl, "dp:core refused the callbacks (another front end?)");
         return false;
     }
@@ -184,6 +193,32 @@ bool WTLWirelessNativeIf::bindCore() {
     return true;
 }
 
+void WTLWirelessNativeIf::stopTimersSafely() {
+    stopping = true;
+    dpEnabled = false;
+    auto stopFn = [](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+        WTLWirelessNativeIf *self = static_cast<WTLWirelessNativeIf *>(owner);
+        if (self->dpTimer) {
+            self->dpTimer->cancelTimeout();
+            if (self->queued) self->queued->removeEventSource(self->dpTimer);
+            self->dpTimer->release();
+            self->dpTimer = nullptr;
+        }
+        return kIOReturnSuccess;
+    };
+    if (queued && dpTimer) queued->runAction(stopFn, this);
+    else if (dpTimer) stopFn(this, nullptr, nullptr, nullptr, nullptr);
+}
+
+void WTLWirelessNativeIf::prepareForShutdown() {
+    stopTimersSafely();
+    if (lock) {
+        IOLockLock(lock);
+        bound = false;
+        IOLockUnlock(lock);
+    }
+}
+
 void WTLWirelessNativeIf::unbindCore() {
     bool was;
     IOLockLock(lock);
@@ -191,7 +226,8 @@ void WTLWirelessNativeIf::unbindCore() {
     bound = false;
     IOLockUnlock(lock);
     if (was && ops && core) {
-        coreLoop->runAction(gatedSetMode, this, (void *)(uintptr_t)MTK_FE_ETHERNET, (void *)0);
+        if (!stopping && coreLoop)
+            coreLoop->runAction(gatedSetMode, this, (void *)(uintptr_t)MTK_FE_ETHERNET, (void *)0);
         ops->v2.v1.set_callbacks(core, nullptr);
         nativeTrace(ctl, "dp:unbound");
     }
@@ -199,14 +235,8 @@ void WTLWirelessNativeIf::unbindCore() {
 
 // Reverse of start; Apple's stop does for each queue: disable, removeEventSource, release.
 void WTLWirelessNativeIf::destroyPoolAndQueues() {
+    stopTimersSafely();
     unbindCore();
-    dpEnabled = false;
-    if (dpTimer) {
-        dpTimer->cancelTimeout();
-        if (queued) queued->removeEventSource(dpTimer);
-        dpTimer->release();
-        dpTimer = nullptr;
-    }
     while (pendingCount && txComp) {        // give the packets back while the completion queue still exists
         if (txComp->enqueuePackets(pendingTx, 1, 0) != kIOReturnSuccess) break;
         memmove(pendingTx, pendingTx + 1, (--pendingCount) * sizeof(pendingTx[0]));
@@ -413,6 +443,11 @@ void WTLWirelessNativeIf::cbTxSpace(void *ctx) {
     IOLockLock(i->lock);
     i->txSpace = true;
     IOLockUnlock(i->lock);
+#if MTK_HAS_AWDL
+    if (i->ctl) {
+        if (WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface()) awdl->noteTxSpace();
+    }
+#endif
 }
 
 void WTLWirelessNativeIf::cbScanDone(void *ctx, int status, uint32_t count) {
@@ -432,6 +467,23 @@ void WTLWirelessNativeIf::cbJoinResult(void *ctx, int result, const uint8_t bssi
     if (bssid) memcpy(i->joinBssid, bssid, 6);
     IOLockUnlock(i->lock);
 }
+
+#if MTK_HAS_AWDL
+void WTLWirelessNativeIf::cbRxAction(void *ctx, const uint8_t sa[6], const uint8_t *body, uint32_t bodyLen,
+                                     uint8_t channel, int8_t rssi) {
+    WTLWirelessNativeIf *i = (WTLWirelessNativeIf *)ctx;
+    if (!i || !i->ctl) return;
+    WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface();
+    if (awdl) awdl->enqueueRxAction(sa, body, bodyLen, channel, rssi);
+}
+
+void WTLWirelessNativeIf::cbRxAwdlData(void *ctx, const uint8_t *ethFrame, uint32_t len) {
+    WTLWirelessNativeIf *i = (WTLWirelessNativeIf *)ctx;
+    if (!i || !i->ctl) return;
+    WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface();
+    if (awdl) awdl->enqueueRxData(ethFrame, len);
+}
+#endif
 
 // ---- gated calls into the core ----------------------------------------------------------------------------------------------
 
@@ -466,7 +518,7 @@ IOReturn WTLWirelessNativeIf::gatedTx(OSObject *owner, void *arg, void *, void *
 // Tx submission dequeue (work queue). Returns how many packets were consumed; a stalled frame and everything after it stay in
 // the queue and are asked for again once the core reports space.
 uint32_t WTLWirelessNativeIf::submitPackets(IOSkywalkPacket *const *packets, uint32_t count) {
-    if (!dpEnabled || !bound || !packets || !txBatch) return 0;
+    if (stopping || !dpEnabled || !bound || !packets || !txBatch) return 0;
     bool up;
     IOLockLock(lock);
     up = radioUp;
@@ -622,7 +674,7 @@ void WTLWirelessNativeIf::pollControl() {
 
 void WTLWirelessNativeIf::tick(OSObject *owner, IOTimerEventSource *) {
     WTLWirelessNativeIf *i = (WTLWirelessNativeIf *)owner;
-    if (!i->bound || !i->dpTimer) return;
+    if (!i || i->stopping || !i->bound || !i->dpTimer) return;
     i->completeTx();
     if (i->dpEnabled) i->drainRx();
     if ((++i->ticks % (10 / kTickMs)) == 0) i->pollControl();
@@ -641,5 +693,6 @@ void WTLWirelessNativeIf::tick(OSObject *owner, IOTimerEventSource *) {
         snprintf(s, sizeof(s), "tx %u dropped %u stalled %u completed %u pending %u", i->txSent, i->txDropped, i->txStalled, i->txCompleted, i->pendingCount);
         i->setProperty("MtkNativeTx", s);
     }
-    i->dpTimer->setTimeoutMS(i->dpEnabled ? kTickMs : 10);
+    if (!i->stopping && i->dpTimer)
+        i->dpTimer->setTimeoutMS(i->dpEnabled ? kTickMs : 10);
 }
