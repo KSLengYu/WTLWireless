@@ -681,7 +681,7 @@ private:
     uint8_t awdlDataFixedRate = 0;    // MT_TXD6_TX_RATE table idx when awdlDataRateMode==1
     uint16_t awdlDataOfdmMask = (uint16_t)(0xf0u << 6);    // 0=baseline (0xf0<<6), else STA_REC_RA supp_rate
     uint16_t awdlDataHtMcsMask = 0xffffu;   // 0=baseline peer ht[5..6], else HT mcs[0..1]
-    uint8_t awdlDataBw = 0;           // 0=BW20 (safe default vs neighbor APs), 1=BW40, 2=BW80
+    uint8_t awdlDataBw = 2;           // 0=BW20, 1=BW40, 2=BW80 (ch 149 ROC stays 20MHz)
     uint8_t awdlDataNss = 2;          // 0=baseline, 1=1SS, 2=2SS
     uint8_t awdlDataSgi = 0;          // 0=baseline, 1=off, 2=allow
     uint8_t awdlDataLdpc = 0;         // 0=baseline, 1=off, 2=allow
@@ -702,7 +702,7 @@ private:
     uint16_t awdlRocDwellCapMs = 320; // 0=legacy 128ms sync span cap, >0=max contiguous 149 ROC dwell
     uint8_t awdlRocTxGuardMs = 12;    // 0=legacy 4ms/12ms abort wait, >0=early stop + drain guard before ROC abort
     bool awdlForceBaOnFixed = false;  // T2/exp: allow BA_DISABLE=0 on fixed-rate AWDL unicast DATA when status==false
-    bool awdlRocBwEn = false;         // 1=apply awdlDataBw (40/80MHz) in UNI_ROC_ACQUIRE on 5G; 0=safe 20MHz ROC
+    bool awdlRocBwEn = false;         // 1=apply awdlDataBw (40/80MHz) in UNI_ROC_ACQUIRE on non-149 5G channels; 0=20MHz ROC
     uint8_t awdlStaConnMode = 0;      // 0=IBSS_ADHOC (baseline), 1=STA_REC INFRA_AP+aid, 2=BSS+STA INFRA
     uint8_t awdlTxInflightCap = 32;   // 140: max txInFlight for AWDL DATA (default 32 keeps ROC abort clean)
     bool awdlSeqZero = true;          // 141: leave 802.11 seq 0 like en1 txFrame

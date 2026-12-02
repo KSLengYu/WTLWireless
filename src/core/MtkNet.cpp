@@ -2582,7 +2582,7 @@ void WTLWireless::awdlApplyLevel(uint8_t lvl) {
         awdlDataQos = 2; awdlDataRetries = 4; awdlDataRxBa = true; awdlDataTxBa = true; awdlDataTxAgg = 16; awdlTuneTx = 0;
     } else if (lvl == 6) {
         awdlDataRateMode = 2; awdlDataOfdmMask = (uint16_t)(0xf0u << 6); awdlDataHtMcsMask = 0xffffu;
-        awdlDataBw = 0; awdlDataNss = 2; awdlDataQos = 2; awdlDataRetries = 7; awdlDataRxBa = true;
+        awdlDataBw = 2; awdlDataNss = 2; awdlDataQos = 2; awdlDataRetries = 7; awdlDataRxBa = true;
         awdlDataTxBa = true; awdlDataTxAgg = 64; awdlTuneTx = 0;
     }
     if (!awdlDataTxBa) awdlTxBaStopAll();
@@ -2847,7 +2847,7 @@ int WTLWireless::awdlRoc(bool acquire, uint8_t ch, uint32_t dwellMs) {
         awdlRocStatus = 0xff;
         awdlRocTok = (uint8_t)(0x80u | ((awdlRocTok + 1) & 0x7fu));
         uint8_t bw = 0, center = ch, sco = 0;
-        if (awdlRocBwEn && !(awdlTuneMode & 32)) awdlChanBw(ch, awdlDataBw, bw, center, sco);
+        if (awdlRocBwEn && ch != 149u && !(awdlTuneMode & 32)) awdlChanBw(ch, awdlDataBw, bw, center, sco);
         put16(t, 0);                            // UNI_ROC_ACQUIRE
         put16(t + 2, 24);
         t[4] = 0;                               // BSS_IDX 0 (matches Linux mt7925_remain_on_channel)
