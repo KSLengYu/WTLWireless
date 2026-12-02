@@ -238,12 +238,14 @@ private:
     static int opAwdlSetState(void *core, int enabled, const uint8_t mac[6], uint8_t socialCh);
     static int opAwdlTxAction(void *core, const uint8_t *frame, uint32_t len, uint8_t channel);
     static int opAwdlTxData(void *core, const uint8_t *ethFrame, uint32_t len);
+    static int opLlwTxData(void *core, const uint8_t *ethFrame, uint32_t len);
+    int enqueueAwdlTxData(const uint8_t *ethFrame, uint32_t len, bool snap);
     static uint64_t opAwdlTimeUs(void *core);
     void rxAwdlCheck(const uint8_t *p, uint32_t len, uint32_t rxd1, const uint8_t *f, uint32_t flen);
     void rxAwdlDataFrame(const uint8_t *f, uint32_t flen, uint8_t sub);
     void rxAwdlDataPayload(const uint8_t *da, const uint8_t *sa, const uint8_t *msdu, uint32_t mlen);
     bool txAwdlFrame(const uint8_t *frame, uint32_t len);
-    bool txAwdlDataFrame(const uint8_t *ethFrame, uint32_t len);
+    bool txAwdlDataFrame(const uint8_t *ethFrame, uint32_t len, bool snap = false);
     void fillAwdlTxsSlotMeta(uint16_t qSlot, bool mc, int pIdx, uint8_t curTxCh);
     void awdlDrainData();
     void awdlDrainTx(uint8_t curCh, bool checkChannel);
@@ -251,7 +253,12 @@ private:
     bool awdlShouldDeferScan() const;
     uint32_t awdlG2NowUs() const;
     bool awdlPeerSlotAt(int pIdx, uint32_t g2Us, uint8_t &slotOut, uint32_t &intoUs, uint32_t &remUs) const;
-    bool awdlPeerNextCh149(int pIdx, uint32_t g2Us, uint32_t &waitUsOut, uint32_t &spanUsOut) const;
+    bool awdlPeerHasCh(int pIdx, uint8_t targetCh) const;
+    bool awdlPeerAllCh(int pIdx, uint8_t targetCh) const;
+    bool awdlPeerNextCh(int pIdx, uint32_t g2Us, uint8_t targetCh, uint32_t &waitUsOut, uint32_t &spanUsOut, uint32_t capMsOverride = 0) const;
+    bool awdlPeerNextCh149(int pIdx, uint32_t g2Us, uint32_t &waitUsOut, uint32_t &spanUsOut) const {
+        return awdlPeerNextCh(pIdx, g2Us, 149u, waitUsOut, spanUsOut);
+    }
     bool awdlBestSyncCh149(uint32_t g2Us, uint32_t &waitUsOut, uint32_t &spanUsOut, uint32_t *intoUsOut = nullptr) const;
     bool awdlShouldHoldForPeerCh(uint8_t targetCh, const uint8_t peer[6], uint32_t g2Us, uint32_t qAge,
                                    uint32_t *remUsOut = nullptr, bool *nextMatchOut = nullptr) const;
@@ -340,9 +347,16 @@ private:
     void rxBar(const uint8_t *f, uint32_t flen);
     void awdlBaAction(const uint8_t *f, uint32_t flen);
     void awdlTxBaRequest(int pIdx);
-    void awdlRxBaStart(const uint8_t peerMac[6], uint16_t wcid, uint16_t ssn, uint16_t win);
-    void awdlRxBaStop();
-    bool awdlRxBaReorder(const uint8_t peerMac[6], uint16_t seqno, const uint8_t *da, const uint8_t *sa,
+    int awdlRxBaIndex(const uint8_t peerMac[6], uint8_t tid) const;
+    int awdlRxBaFindOrAlloc(uint16_t wcid, uint8_t tid);
+    void awdlRxBaReleaseIdx(int slot, int idx);
+    void awdlRxBaReleaseHead(int slot);
+    void awdlRxBaStart(int slot, const uint8_t peerMac[6], uint16_t wcid, uint8_t tid, uint16_t ssn, uint16_t win);
+    void awdlRxBaStopSlot(int slot, bool flush = false);
+    void awdlRxBaStopAll(bool flush = false);
+    void awdlRxBaDisablePeer(const uint8_t peerMac[6], uint16_t wcid, bool flush = false);
+    void awdlRxBaDisableAll(bool flush = true);
+    bool awdlRxBaReorder(const uint8_t peerMac[6], uint8_t tid, uint16_t seqno, const uint8_t *da, const uint8_t *sa,
                          const uint8_t *payload, uint32_t plen, bool amsdu);
     void awdlRxBaTimeouts();
     void awdlRxBar(const uint8_t *f, uint32_t flen);
@@ -491,9 +505,9 @@ private:
     uint32_t rxCtrl = 0;                       // DMA ctrl word of the last rxPoll
     uint32_t ticks = 0, lastTxTick = 0, rejoinAt = 0;
     bool txBusy[1024] = {};                    // 0.11.2: Tx data ring 1024 (was 256)
-    bool txBusyAwdl[1024] = {}, txBusyPeer149[1024] = {}, txBusyEnqNext149[1024] = {};
+    bool txBusyAwdl[1024] = {}, txBusyPeer149[1024] = {}, txBusyEnqNext149[1024] = {}, txBusyAwdlAf[1024] = {};
     int8_t txBusyPeerIdx[1024] = {};
-    uint8_t txBusyLevel[1024] = {}, txBusyEnqInF[1024] = {};
+    uint8_t txBusyLevel[1024] = {}, txBusyEnqInF[1024] = {}, txBusyAwdlAfPeer[1024][6] = {};
     uint16_t txBusyEnqRemMs[1024] = {};
     uint32_t txBusyAt[1024] = {}, txBusyEnqRocId[1024] = {}, txBusyEnqRocAge[1024] = {};
     uint32_t txPackets = 0, txStall = 0, txDrop = 0, txRingFull = 0, txFreeEvents = 0, txFreed = 0,
@@ -557,10 +571,11 @@ private:
     void (*feRxAction)(void *ctx, const uint8_t sa[6], const uint8_t *body, uint32_t bodyLen,
                        uint8_t channel, int8_t rssi) = nullptr;
     void (*feRxAwdlData)(void *ctx, const uint8_t *ethFrame, uint32_t len) = nullptr;
+    void (*feAwdlAfStatus)(void *ctx, const uint8_t peer[6], uint8_t status) = nullptr;
     bool awdlOn = false, awdlVifUp = false;
     uint8_t awdlMac[6] = {};
     uint8_t awdlSocialCh = 6;
-    bool awdlRocActive = false, awdlRocAborting = false, awdlRocGrantSeen = false, awdlPromiscOn = false;
+    bool awdlRocActive = false, awdlRocAborting = false, awdlRocGrantSeen = false, awdlPromiscOn = false, awdlKeepPmForSwitch = false;
     bool awdlScanRunning = false;
     volatile bool awdlScanDone = false;
     uint32_t awdlScanEndAt = 0;
@@ -570,19 +585,34 @@ private:
     int awdlDevRc = 0, awdlBssRc = 0, awdlFltRc = 0, awdlAcqRc = 0, awdlAbRc = 0;
     uint8_t lastTimeoutCid = 0;
     uint8_t awdlPmState = 0;
-    uint32_t awdlRocStartAt = 0, awdlRocEndAt = 0, awdlRocDwell = 96, awdlNextDwellAt = 0, awdlDataActiveUntil = 0, awdlUnicastActiveUntil = 0, lastInfraTrafficAt = 0, awdlPmAt = 0;
+    uint32_t awdlRocStartAt = 0, awdlRocEndAt = 0, awdlRocDwell = 96, awdlNextDwellAt = 0, awdlDataActiveUntil = 0, awdlUnicastActiveUntil = 0, lastInfraTrafficAt = 0, awdlPmAt = 0, awdlLast149RocTick = 0, awdlLastDataDrainTick = 0, awdlRtgUntil = 0, awdlLastHomeTick = 0;
+    uint8_t awdlHostRtgCh[16] = {};
+    bool awdlHostRtgHasCh(uint8_t ch) const {
+        if (!ch || awdlRtgUntil == 0 || (int32_t)(awdlRtgUntil - ticks) <= 0) return false;
+        for (uint8_t i = 0; i < 16; i++)
+            if (awdlHostRtgCh[i] == ch) return true;
+        return false;
+    }
     struct AwdlTxItem { uint32_t queuedAt; uint16_t len; uint8_t ch; uint8_t f[1600]; };
     static const uint32_t kAwdlTxQ = 64;
     AwdlTxItem awdlTxQ[kAwdlTxQ] = {};
     uint8_t awdlTxHead = 0, awdlTxTail = 0;
     static const uint32_t kAwdlDataTxQ = 1024;
-    struct AwdlDataTxItem { uint32_t queuedAt; uint16_t len; uint8_t f[1514]; };
+    struct AwdlDataTxItem { uint32_t queuedAt; uint16_t len; uint8_t snap; uint8_t f[1514]; };
     AwdlDataTxItem *awdlDataTxQ = nullptr;
     uint16_t awdlDataTxHead = 0, awdlDataTxTail = 0;
     bool awdlDataStalled = false;
     uint16_t awdlData80211Seq = 0, awdlDataSeq = 0;
     uint32_t awdlDataRxCount = 0, awdlDataTxCount = 0, awdlDataTxDrop = 0, awdlDataRxDup = 0, awdlDataPayDup = 0;
     uint32_t awdlDataTxExpired = 0, awdlDataTxHeld = 0;
+    uint32_t awdlRxProtDrop = 0, awdlRxOtherBss = 0, awdlRxBadLlc = 0, awdlRxLongPay = 0, awdlRxHtNon = 0;
+    uint32_t awdlRxBadShort = 0, awdlRxBadSnap = 0, awdlRxBadType = 0;
+    uint32_t awdlRxSnapOk = 0, awdlRxSnapFull = 0, awdlRxSnapShort = 0, awdlRxFragFrames = 0;
+    uint8_t awdlRxCtxFlags = 0;
+    char awdlBadLlcHex[128] = {}, awdlBadLlcBigHex[128] = {}, awdlSnapDiagHex[128] = {};
+    uint32_t awdlLlwTxsCount = 0, awdlLlwTxsErr = 0, awdlLlwTxsLast[8] = {}, awdlLlwLastRxTick = 0;
+    char awdlLlwTxWireHex[160] = {}, awdlLlwTxIpHex[160] = {};
+    char awdlLlwRxWireHex[160] = {}, awdlLlwRxIpHex[160] = {};
     struct AwdlDupSlot { uint8_t sa[6]; uint8_t tid; uint8_t used; uint16_t sc; };
     static constexpr uint8_t kAwdlDupSlots = 16;
     AwdlDupSlot awdlDupCache[kAwdlDupSlots] = {};
@@ -593,6 +623,7 @@ private:
     uint8_t awdlPayDupNext = 0;
     bool awdlDevDirty = false;
     uint32_t awdlRxCount = 0, awdlTxCount = 0, awdlTxDrop = 0, awdlRocCount = 0, awdlActionRaw = 0, awdlRocGrants = 0;
+    uint32_t awdlDataRx149 = 0, awdlDataRx153 = 0, awdlRoc149 = 0, awdlRoc153 = 0, awdlHomeEvicts = 0, awdlGrantAtTick = 0, awdlGrantMsSum = 0, awdlGrantMsMax = 0;
     uint32_t awdlRocRxFrames = 0;
     uint32_t mgmtSub[16] = {};
     char awdlLastActionHex[64] = {};
@@ -620,7 +651,8 @@ private:
         uint8_t schedHtLen, schedVhtLen;
         uint8_t schedHt[24], schedVht[16];
         bool schedG2Valid;
-        uint32_t lastRxCh149Tick;
+        uint32_t lastRxCh149Tick, lastRxDataTick, lastRxHomeTick, lastRxPeerChTick;
+        uint8_t lastRxPeerCh;
         bool pendingCap, capApplied, qosOn, txDataSeen, hasTxsSeq;
         uint8_t txBaState, txBaDialog, txBaReqs;
         uint16_t txBaSsn, txBaWin, lastTxsSeq;
@@ -628,10 +660,16 @@ private:
     };
     AwdlPeer awdlPeers[kAwdlMaxPeers] = {};
     struct AwdlRxSlot { uint32_t at; uint16_t len; uint16_t seq; uint8_t amsdu; uint8_t used; uint8_t da[6]; uint8_t sa[6]; uint8_t data[1600]; };
-    AwdlRxSlot *awdlRxReorderBuf = nullptr;
-    uint8_t awdlRxBaPeer[6] = {};
-    uint16_t awdlRxBaWcid = 0, awdlRxBaHead = 0, awdlRxBaSize = 0, awdlRxBaN = 0;
-    bool awdlRxBaActive = false, awdlRxBaStarted = false;
+    static constexpr int kAwdlRxBaSlots = 6;
+    struct AwdlRxBaSession {
+        AwdlRxSlot *buf = nullptr;
+        uint8_t peer[6] = {};
+        uint16_t wcid = 0, head = 0, size = 0, n = 0;
+        uint32_t lastRxTick = 0;
+        uint8_t tid = 0;
+        bool active = false, started = false;
+    };
+    AwdlRxBaSession awdlRxBa[kAwdlRxBaSlots] = {};
     uint32_t awdlBaRxSessions = 0, awdlBaTxSessions = 0, awdlBaDup = 0, awdlBaBuf = 0, awdlBaTimeout = 0, awdlBarRx = 0, awdlDelbaRx = 0;
     uint8_t awdlTuneCh = 0, awdlTuneMode = 0, awdlTuneFlt = 4, awdlTuneTx = 7;
     uint32_t awdlTuneDwell = 96, awdlTuneCooldown = 40;
@@ -653,7 +691,7 @@ private:
     uint8_t awdlDataRetries = 7;      // 1..15 (DATA only; CONTROL locked at 15)
     bool awdlDataRxBa = true;         // true=baseline
     uint16_t awdlDataRxBaWin = 0;     // 0=MTK_BA_WIN (64)
-    uint8_t awdlDataRxBaToMs = 0;     // 0=REORDER_TIMEOUT_TICKS
+    uint8_t awdlDataRxBaToMs = 16;    // 0=REORDER_TIMEOUT_TICKS; 16ms bounds missed-MPDU stall without breaking A-MPDU BA
     bool awdlDataTxBa = true;         // TX block ack enabled for A-MPDU
     uint8_t awdlDataTxAgg = 64;       // 0=MTK_BA_WIN (64), else max TX BA window
     uint8_t awdlCtrlWarmupPkts = 8;   // first N unicast pkts per peer stay on CONTROL
@@ -672,7 +710,7 @@ private:
     uint8_t awdlRaFixed = 2;          // 143: 0=off/auto, 1=STA_REC_RA_UPDATE(FIXED), 2=UNI_RA_FIXED_RATE, 3=FIXED_MCS
     bool awdlRaFixedDirty = false;
     int16_t awdlRaFixedRc = 0;
-    bool awdlFollowPeerCh = false;    // 144: follow peer schedCh == tgtCh (e.g. ch 36 during RTG) without ROC
+    bool awdlFollowPeerCh = true;     // 144: follow peer schedCh across home/149/RTG channels for low-latency AWDL
     // T4/T5/T7 telemetry & watchdog state
     uint16_t awdlTxsHistMask = 0;
     uint8_t awdlTxsHistIdx = 0, awdlTxsHistCount = 0;

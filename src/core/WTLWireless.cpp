@@ -344,9 +344,11 @@ void WTLWireless::free() {
         IOFree(awdlDataTxQ, sizeof(AwdlDataTxItem) * kAwdlDataTxQ);
         awdlDataTxQ = nullptr;
     }
-    if (awdlRxReorderBuf) {
-        IOFree(awdlRxReorderBuf, sizeof(AwdlRxSlot) * MTK_BA_WIN);
-        awdlRxReorderBuf = nullptr;
+    for (int i = 0; i < kAwdlRxBaSlots; i++) {
+        if (awdlRxBa[i].buf) {
+            IOFree(awdlRxBa[i].buf, sizeof(AwdlRxSlot) * MTK_BA_WIN);
+            awdlRxBa[i].buf = nullptr;
+        }
     }
     if (feFallbackCall) {
         thread_call_cancel(feFallbackCall);

@@ -857,14 +857,56 @@ void WTLWirelessAwdlIf::queueAfStatus(const uint8_t peer[6], uint8_t status) {
         PendingAfStatus &e = pendingAf[pendingAfHead];
         memcpy(e.peer, peer, 6);
         e.status = status;
-        e.delayTicks = 10;
+        e.delayTicks = 0;
         pendingAfHead = next;
+    }
+    IOLockUnlock(rxLock);
+}
+
+void WTLWirelessAwdlIf::enqueueAfStatus(const uint8_t peer[6], uint8_t status) {
+    if (!rxLock || !peer) return;
+    IOLockLock(rxLock);
+    bool matched = false;
+    for (uint32_t k = 0; k < kAwaitAfMax; k++) {
+        if (awaitAf[k].valid && memcmp(awaitAf[k].peer, peer, 6) == 0) {
+            awaitAf[k].valid = false;
+            matched = true;
+            break;
+        }
+    }
+    if (matched) {
+        uint32_t next = (pendingAfHead + 1) % kPendingAfMax;
+        if (next != pendingAfTail) {
+            PendingAfStatus &e = pendingAf[pendingAfHead];
+            memcpy(e.peer, peer, 6);
+            e.status = status;
+            e.delayTicks = 0;
+            pendingAfHead = next;
+        }
     }
     IOLockUnlock(rxLock);
 }
 
 void WTLWirelessAwdlIf::drainAfStatus() {
     if (stopping || !dpEnabled || !rxLock) return;
+    IOLockLock(rxLock);
+    for (uint32_t k = 0; k < kAwaitAfMax; k++) {
+        if (!awaitAf[k].valid) continue;
+        if ((uint32_t)awaitAf[k].ageMs + kPollMs >= 1500u) {
+            awaitAf[k].valid = false;
+            uint32_t next = (pendingAfHead + 1) % kPendingAfMax;
+            if (next != pendingAfTail) {
+                PendingAfStatus &e = pendingAf[pendingAfHead];
+                memcpy(e.peer, awaitAf[k].peer, 6);
+                e.status = 0xdau;
+                e.delayTicks = 0;
+                pendingAfHead = next;
+            }
+        } else {
+            awaitAf[k].ageMs = (uint16_t)(awaitAf[k].ageMs + kPollMs);
+        }
+    }
+    IOLockUnlock(rxLock);
     for (uint32_t n = 0; n < kPendingAfMax; n++) {
         if (stopping || !dpEnabled) break;
         PendingAfStatus item = {};
@@ -920,8 +962,25 @@ IOReturn WTLWirelessAwdlIf::handleOobRequest(apple80211_awdl_oob_request *d, boo
     if (len && payload && 40u + len <= sizeof(txFrameBuf))
         ok = submitAwdlActionFrame(dst, bssid, 0x03 /* MIF */, payload, len, 0);
     bool dstZero = !(dst[0] | dst[1] | dst[2] | dst[3] | dst[4] | dst[5]);
-    if (!isAuto && !dstZero && !(dst[0] & 1))
-        queueAfStatus(dst, ok ? 0x00u : 0xdau);
+    if (!isAuto && !dstZero && !(dst[0] & 1)) {
+        if (!ok) {
+            queueAfStatus(dst, 0xdau);
+        } else if (rxLock) {
+            IOLockLock(rxLock);
+            int slot = -1, oldest = 0;
+            for (uint32_t k = 0; k < kAwaitAfMax; k++) {
+                if (!awaitAf[k].valid) { slot = (int)k; break; }
+                if (awaitAf[k].ageMs >= awaitAf[oldest].ageMs) oldest = (int)k;
+            }
+            if (slot < 0) slot = oldest;
+            memcpy(awaitAf[slot].peer, dst, 6);
+            awaitAf[slot].ageMs = 0;
+            awaitAf[slot].valid = true;
+            IOLockUnlock(rxLock);
+        } else {
+            queueAfStatus(dst, 0x00u);
+        }
+    }
     return kIOReturnSuccess;
 }
 
@@ -1382,6 +1441,7 @@ IOReturn WTLWirelessAwdlIf::setAWDL_CONFIG(apple80211_awdl_config_request *d) {
 IOReturn WTLWirelessAwdlIf::getLLW_PARAMS(apple80211_llw_params *d) {
     nativeCall(ctl, 'A', 533);
     if (!d) return kIOReturnBadArgument;
+    bzero(d, 0x2c);
     store<uint32_t>(d, 0, 1);
     return kIOReturnSuccess;
 }
@@ -1393,9 +1453,25 @@ IOReturn WTLWirelessAwdlIf::setLLW_PARAMS(apple80211_llw_params *d) {
 
 IOReturn WTLWirelessAwdlIf::setCOMPANION_SKYWALK_IF_CREATE(apple80211_companion_skywalk_if_create *d) {
     nativeCall(ctl, 'A', 562);
-    return kIOReturnUnsupported;
+    if (!d || !ctl) return kIOReturnBadArgument;
+    uint32_t action = load<uint32_t>(d, 0x04);
+    if (action == 1) {
+        char bsd[16] = {};
+        IOReturn rc = ctl->createLlwInterface(this, awdlMac, bsd);
+        if (rc == kIOReturnSuccess) memcpy((uint8_t *)d + 0x08, bsd, 16);
+        return rc;
+    }
+    if (action == 0) {
+        ctl->dropLlwInterface();
+        return kIOReturnSuccess;
+    }
+    return kIOReturnBadArgument;
 }
 
 #define MTK_AWDL_DEFS
 #include "awdl_stubs.inc"
 #undef MTK_AWDL_DEFS
+
+#if MTK_HAS_AWDL
+#include "WTLWirelessLlwIf.ipp"
+#endif

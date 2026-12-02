@@ -1242,11 +1242,8 @@ IOReturn WTLWireless::gatedUserCall(OSObject *owner, void *sel, void *in, void *
             else if (kv[0] == 123) { self->awdlDataRetries = (uint8_t)(kv[1] ? (kv[1] > 15 ? 15 : kv[1]) : 15); }
             else if (kv[0] == 125) {
                 self->awdlDataRxBa = kv[1] != 0;
-                if (!self->awdlDataRxBa && self->awdlRxBaActive && self->awdlVifUp && !self->fwDead) {
-                    uint16_t wcid = self->awdlRxBaWcid;
-                    self->awdlRxBaStop();
-                    if (wcid) self->staBaFor(1, wcid, 1, 0, 0, 0, false, false);
-                }
+                if (!self->awdlDataRxBa && self->awdlVifUp && !self->fwDead)
+                    self->awdlRxBaDisableAll(true);
             } else if (kv[0] == 126) {
                 self->awdlDataTxBa = kv[1] != 0;
                 if (!self->awdlDataTxBa) self->awdlTxBaStopAll();

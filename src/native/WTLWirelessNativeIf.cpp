@@ -5,6 +5,7 @@
 #include "WTLWirelessNative.hpp"
 #if MTK_HAS_AWDL
 #include "WTLWirelessAwdlIf.hpp"
+#include "WTLWirelessLlwIf.hpp"
 #endif
 #include "MtkNativeTrace.hpp"
 #include <IOKit/IOLib.h>
@@ -180,6 +181,7 @@ bool WTLWirelessNativeIf::bindCore() {
 #if MTK_HAS_AWDL
     cb.v3.rx_action = cbRxAction;
     cb.rx_awdl_data = cbRxAwdlData;
+    cb.awdl_af_status = cbAwdlAfStatus;
 #endif
     if (ops->v2.v1.set_callbacks(core, &cb.v3.v2.v1) != 0) {
         nativeTrace(ctl, "dp:core refused the callbacks (another front end?)");
@@ -446,6 +448,7 @@ void WTLWirelessNativeIf::cbTxSpace(void *ctx) {
 #if MTK_HAS_AWDL
     if (i->ctl) {
         if (WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface()) awdl->noteTxSpace();
+        if (WTLWirelessLlwIf *llw = i->ctl->llwInterface()) llw->noteTxSpace();
     }
 #endif
 }
@@ -480,8 +483,21 @@ void WTLWirelessNativeIf::cbRxAction(void *ctx, const uint8_t sa[6], const uint8
 void WTLWirelessNativeIf::cbRxAwdlData(void *ctx, const uint8_t *ethFrame, uint32_t len) {
     WTLWirelessNativeIf *i = (WTLWirelessNativeIf *)ctx;
     if (!i || !i->ctl) return;
+    if (WTLWirelessLlwIf *llw = i->ctl->llwInterface()) {
+        if (llw->wantsRxFrame(ethFrame, len)) {
+            llw->enqueueRx(ethFrame, len);
+            return;
+        }
+    }
     WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface();
     if (awdl) awdl->enqueueRxData(ethFrame, len);
+}
+
+void WTLWirelessNativeIf::cbAwdlAfStatus(void *ctx, const uint8_t peer[6], uint8_t status) {
+    WTLWirelessNativeIf *i = (WTLWirelessNativeIf *)ctx;
+    if (!i || !i->ctl || !peer) return;
+    WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface();
+    if (awdl) awdl->enqueueAfStatus(peer, status);
 }
 #endif
 

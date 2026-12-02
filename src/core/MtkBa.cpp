@@ -251,19 +251,23 @@ void WTLWireless::awdlBaAction(const uint8_t *f, uint32_t flen) {
         if (!win || win > winCap) win = winCap;
         while (win & (win - 1)) win &= (uint16_t)(win - 1);
         uint16_t status = 37;
-        if (rxBaOn && awdlDataRxBa && tid == 0 && (param & 0x2) && ap.capApplied) {
-            if (awdlRxBaActive && awdlRxBaWcid != ap.wcid) {
-                uint16_t oldWcid = awdlRxBaWcid;
-                awdlRxBaStop();
-                staBaFor(1, oldWcid, 1, 0, 0, 0, false, false);
-            }
-            awdlRxBaStart(ap.mac, ap.wcid, ssn, win);
-            int rc = awdlRxBaActive ? staBaFor(1, ap.wcid, 1, 0, ssn, win, false, true) : -1;
-            if (rc == 0) {
-                status = 0;
-                awdlBaRxSessions++;
-            } else {
-                awdlRxBaStop();
+        if (rxBaOn && awdlDataRxBa && (tid == 0 || tid == 7) && (param & 0x2) && ap.capApplied) {
+            int slot = awdlRxBaFindOrAlloc(ap.wcid, tid);
+            if (slot >= 0) {
+                if (awdlRxBa[slot].active && (awdlRxBa[slot].wcid != ap.wcid || awdlRxBa[slot].tid != tid)) {
+                    uint16_t oldWcid = awdlRxBa[slot].wcid;
+                    uint8_t oldTid = awdlRxBa[slot].tid;
+                    awdlRxBaStopSlot(slot, true);
+                    staBaFor(1, oldWcid, 1, oldTid, 0, 0, false, false);
+                }
+                awdlRxBaStart(slot, ap.mac, ap.wcid, tid, ssn, win);
+                int rc = awdlRxBa[slot].active ? staBaFor(1, ap.wcid, 1, tid, ssn, win, false, true) : -1;
+                if (rc == 0) {
+                    status = 0;
+                    awdlBaRxSessions++;
+                } else {
+                    awdlRxBaStopSlot(slot, false);
+                }
             }
         }
         uint8_t r[24 + 9];
@@ -272,7 +276,9 @@ void WTLWireless::awdlBaAction(const uint8_t *f, uint32_t flen) {
         put16(r + 27, status);
         put16(r + 29, (uint16_t)((param & 0x2) | (tid << 2) | (win << 6)));
         put16(r + 31, timeout);
-        opAwdlTxAction(this, r, sizeof(r), 149);
+        uint8_t curCh = (awdlRocActive || awdlScanRunning) ? awdlRocCh : (linkUp && tgtCh ? tgtCh : 149u);
+        uint8_t baCh = (curCh > 14 && awdlPeerHasCh(pIdx, curCh)) ? curCh : 149u;
+        opAwdlTxAction(this, r, sizeof(r), baCh);
     } else if (action == 1 && flen >= 33) {
         uint16_t status = le16(f + 27), param = le16(f + 29);
         if (ap.txBaState != 1 || f[26] != ap.txBaDialog) return;
@@ -287,9 +293,10 @@ void WTLWireless::awdlBaAction(const uint8_t *f, uint32_t flen) {
         uint8_t tid = (param >> 12) & 0xf;
         bool peerOrig = (param & (1u << 11)) != 0;
         awdlDelbaRx++;
-        if (peerOrig && tid == 0 && awdlRxBaActive && !memcmp(ap.mac, awdlRxBaPeer, 6)) {
-            awdlRxBaStop();
-            staBaFor(1, ap.wcid, 1, 0, 0, 0, false, false);
+        int slot = awdlRxBaIndex(ap.mac, tid);
+        if (peerOrig && (tid == 0 || tid == 7) && slot >= 0) {
+            awdlRxBaStopSlot(slot, true);
+            staBaFor(1, ap.wcid, 1, tid, 0, 0, false, false);
         } else if (!peerOrig && tid == 0) {
             staBaFor(1, ap.wcid, 1, 0, 0, 0, true, false);
             ap.txBaState = 0;
@@ -312,73 +319,136 @@ void WTLWireless::awdlTxBaRequest(int pIdx) {
     put16(r + 29, 0);
     ap.txBaSsn = (uint16_t)((ap.lastTxsSeq + 1) & SN_MASK);
     put16(r + 31, (uint16_t)(ap.txBaSsn << 4));
-    opAwdlTxAction(this, r, sizeof(r), 149);
+    uint8_t curCh = (awdlRocActive || awdlScanRunning) ? awdlRocCh : (linkUp && tgtCh ? tgtCh : 149u);
+    uint8_t baCh = (curCh > 14 && awdlPeerHasCh(pIdx, curCh)) ? curCh : 149u;
+    opAwdlTxAction(this, r, sizeof(r), baCh);
     ap.txBaState = 1;
     ap.txBaReqs++;
     ap.txBaNextTick = ticks + 2000;
 }
 
-void WTLWireless::awdlRxBaStart(const uint8_t peerMac[6], uint16_t wcid, uint16_t ssn, uint16_t win) {
-    awdlRxBaStop();
-    if (!awdlRxReorderBuf)
-        awdlRxReorderBuf = (AwdlRxSlot *)IOMallocZero(sizeof(AwdlRxSlot) * MTK_BA_WIN);
-    if (!awdlRxReorderBuf) return;
-    memcpy(awdlRxBaPeer, peerMac, 6);
-    awdlRxBaWcid = wcid;
-    awdlRxBaHead = ssn;
-    awdlRxBaSize = win;
-    awdlRxBaN = 0;
-    awdlRxBaStarted = false;
-    awdlRxBaActive = true;
+void WTLWireless::awdlRxBaReleaseIdx(int slot, int idx) {
+    AwdlRxBaSession &b = awdlRxBa[slot];
+    b.head = (uint16_t)((b.head + 1u) & 0xfffu);
+    AwdlRxSlot &s = b.buf[idx];
+    if (!s.used) return;
+    s.used = 0;
+    b.n--;
+    rxAwdlDeliver(s.da, s.sa, s.data, s.len, s.amsdu != 0);
 }
 
-void WTLWireless::awdlRxBaStop() {
-    if (awdlRxReorderBuf)
-        for (int i = 0; i < MTK_BA_WIN; i++) awdlRxReorderBuf[i].used = 0;
-    awdlRxBaN = 0;
-    awdlRxBaActive = false;
-    awdlRxBaStarted = false;
-    awdlRxBaWcid = 0;
-    bzero(awdlRxBaPeer, 6);
+void WTLWireless::awdlRxBaReleaseHead(int slot) {
+    AwdlRxBaSession &b = awdlRxBa[slot];
+    int idx = b.head % b.size;
+    while (b.buf[idx].used) {
+        awdlRxBaReleaseIdx(slot, idx);
+        idx = b.head % b.size;
+    }
 }
 
-bool WTLWireless::awdlRxBaReorder(const uint8_t peerMac[6], uint16_t seqno, const uint8_t *da, const uint8_t *sa,
-                                  const uint8_t *payload, uint32_t plen, bool amsdu) {
-    if (!awdlRxBaActive || !awdlRxReorderBuf || !awdlRxBaSize || memcmp(peerMac, awdlRxBaPeer, 6) != 0)
-        return false;
-    auto releaseIdx = [&](int idx) {
-        awdlRxBaHead = snInc(awdlRxBaHead);
-        AwdlRxSlot &s = awdlRxReorderBuf[idx];
-        if (!s.used) return;
-        s.used = 0;
-        awdlRxBaN--;
-        rxAwdlDeliver(s.da, s.sa, s.data, s.len, s.amsdu != 0);
-    };
-    auto releaseHead = [&]() {
-        int idx = awdlRxBaHead % awdlRxBaSize;
-        while (awdlRxReorderBuf[idx].used) {
-            releaseIdx(idx);
-            idx = awdlRxBaHead % awdlRxBaSize;
+int WTLWireless::awdlRxBaIndex(const uint8_t peerMac[6], uint8_t tid) const {
+    if (!peerMac) return -1;
+    for (int i = 0; i < kAwdlRxBaSlots; i++)
+        if (awdlRxBa[i].active && awdlRxBa[i].tid == tid && !memcmp(awdlRxBa[i].peer, peerMac, 6)) return i;
+    return -1;
+}
+
+int WTLWireless::awdlRxBaFindOrAlloc(uint16_t wcid, uint8_t tid) {
+    for (int i = 0; i < kAwdlRxBaSlots; i++)
+        if (awdlRxBa[i].active && awdlRxBa[i].wcid == wcid && awdlRxBa[i].tid == tid) return i;
+    for (int i = 0; i < kAwdlRxBaSlots; i++)
+        if (!awdlRxBa[i].active) return i;
+    int lru = 0;
+    for (int i = 1; i < kAwdlRxBaSlots; i++)
+        if ((int32_t)(awdlRxBa[i].lastRxTick - awdlRxBa[lru].lastRxTick) < 0) lru = i;
+    return lru;
+}
+
+void WTLWireless::awdlRxBaStart(int slot, const uint8_t peerMac[6], uint16_t wcid, uint8_t tid, uint16_t ssn, uint16_t win) {
+    if (slot < 0 || slot >= kAwdlRxBaSlots) return;
+    AwdlRxBaSession &b = awdlRxBa[slot];
+    awdlRxBaStopSlot(slot, b.active && (b.wcid != wcid || b.tid != tid));
+    if (!b.buf)
+        b.buf = (AwdlRxSlot *)IOMallocZero(sizeof(AwdlRxSlot) * MTK_BA_WIN);
+    if (!b.buf) return;
+    memcpy(b.peer, peerMac, 6);
+    b.wcid = wcid;
+    b.tid = tid;
+    b.head = ssn;
+    b.size = win;
+    b.n = 0;
+    b.lastRxTick = ticks;
+    b.started = false;
+    b.active = true;
+}
+
+void WTLWireless::awdlRxBaStopSlot(int slot, bool flush) {
+    if (slot < 0 || slot >= kAwdlRxBaSlots) return;
+    AwdlRxBaSession &b = awdlRxBa[slot];
+    if (b.buf) {
+        if (flush && b.active && b.size && b.n) {
+            for (uint16_t k = 0; k < b.size && b.n; k++)
+                awdlRxBaReleaseIdx(slot, b.head % b.size);
         }
-    };
-    bool snl = snLess(seqno, awdlRxBaHead);
-    if (!awdlRxBaStarted) {
+        for (int i = 0; i < MTK_BA_WIN; i++) b.buf[i].used = 0;
+    }
+    b.n = 0;
+    b.active = false;
+    b.started = false;
+    b.wcid = 0;
+    b.tid = 0;
+    bzero(b.peer, 6);
+}
+
+void WTLWireless::awdlRxBaStopAll(bool flush) {
+    for (int i = 0; i < kAwdlRxBaSlots; i++) awdlRxBaStopSlot(i, flush);
+}
+
+void WTLWireless::awdlRxBaDisablePeer(const uint8_t peerMac[6], uint16_t wcid, bool flush) {
+    for (int i = 0; i < kAwdlRxBaSlots; i++) {
+        if (!awdlRxBa[i].active) continue;
+        if (awdlRxBa[i].wcid != wcid && memcmp(awdlRxBa[i].peer, peerMac, 6) != 0) continue;
+        uint8_t t = awdlRxBa[i].tid;
+        awdlRxBaStopSlot(i, flush);
+        staBaFor(1, wcid, 1, t, 0, 0, false, false);
+    }
+}
+
+void WTLWireless::awdlRxBaDisableAll(bool flush) {
+    for (int i = 0; i < kAwdlRxBaSlots; i++) {
+        if (!awdlRxBa[i].active) continue;
+        uint16_t wcid = awdlRxBa[i].wcid;
+        uint8_t t = awdlRxBa[i].tid;
+        awdlRxBaStopSlot(i, flush);
+        if (wcid) staBaFor(1, wcid, 1, t, 0, 0, false, false);
+    }
+}
+
+bool WTLWireless::awdlRxBaReorder(const uint8_t peerMac[6], uint8_t tid, uint16_t seqno, const uint8_t *da, const uint8_t *sa,
+                                  const uint8_t *payload, uint32_t plen, bool amsdu) {
+    int slot = awdlRxBaIndex(peerMac, tid);
+    if (slot < 0) return false;
+    AwdlRxBaSession &b = awdlRxBa[slot];
+    if (!b.buf || !b.size) return false;
+    b.lastRxTick = ticks;
+    bool snl = snLess(seqno, b.head);
+    if (!b.started) {
         if (snl) { rxAwdlDeliver(da, sa, payload, plen, amsdu); return true; }
-        awdlRxBaStarted = true;
+        b.started = true;
     }
     if (snl) { awdlBaDup++; return true; }
-    if (seqno == awdlRxBaHead) {
-        awdlRxBaHead = snInc(awdlRxBaHead);
+    if (seqno == b.head) {
+        b.head = snInc(b.head);
         rxAwdlDeliver(da, sa, payload, plen, amsdu);
-        if (awdlRxBaN) releaseHead();
+        if (b.n) awdlRxBaReleaseHead(slot);
         return true;
     }
-    if (!snLess(seqno, (uint16_t)((awdlRxBaHead + awdlRxBaSize) & SN_MASK))) {
-        uint16_t newHead = snInc(snSub(seqno, awdlRxBaSize));
-        while (snLess(awdlRxBaHead, newHead)) releaseIdx(awdlRxBaHead % awdlRxBaSize);
+    if (!snLess(seqno, (uint16_t)((b.head + b.size) & SN_MASK))) {
+        uint16_t newHead = snInc(snSub(seqno, b.size));
+        while (snLess(b.head, newHead)) awdlRxBaReleaseIdx(slot, b.head % b.size);
     }
-    int idx = seqno % awdlRxBaSize;
-    AwdlRxSlot &dst = awdlRxReorderBuf[idx];
+    int idx = seqno % b.size;
+    AwdlRxSlot &dst = b.buf[idx];
     if (dst.used) { awdlBaDup++; return true; }
     if (plen > sizeof(dst.data)) plen = sizeof(dst.data);
     dst.used = 1;
@@ -389,59 +459,40 @@ bool WTLWireless::awdlRxBaReorder(const uint8_t peerMac[6], uint16_t seqno, cons
     memcpy(dst.da, da, 6);
     memcpy(dst.sa, sa, 6);
     memcpy(dst.data, payload, plen);
-    awdlRxBaN++;
+    b.n++;
     awdlBaBuf++;
-    releaseHead();
+    awdlRxBaReleaseHead(slot);
     return true;
 }
 
 void WTLWireless::awdlRxBaTimeouts() {
-    if (!awdlRxBaActive || !awdlRxReorderBuf || !awdlRxBaN || !awdlRxBaSize) return;
-    auto releaseTo = [&](uint16_t head) {
-        while (snLess(awdlRxBaHead, head)) {
-            int idx = awdlRxBaHead % awdlRxBaSize;
-            awdlRxBaHead = snInc(awdlRxBaHead);
-            AwdlRxSlot &s = awdlRxReorderBuf[idx];
-            if (!s.used) continue;
-            s.used = 0;
-            awdlRxBaN--;
-            rxAwdlDeliver(s.da, s.sa, s.data, s.len, s.amsdu != 0);
+    uint32_t toTicks = awdlDataRxBaToMs ? awdlDataRxBaToMs : REORDER_TIMEOUT_TICKS;
+    for (int slot = 0; slot < kAwdlRxBaSlots; slot++) {
+        AwdlRxBaSession &b = awdlRxBa[slot];
+        if (!b.active || !b.buf || !b.n || !b.size) continue;
+        int start = b.head % b.size;
+        uint16_t left = b.n;
+        for (int idx = (b.head + 1) % b.size; idx != start && left; idx = (idx + 1) % b.size) {
+            if (!b.buf[idx].used) continue;
+            left--;
+            if (ticks - b.buf[idx].at < toTicks) continue;
+            awdlBaTimeout++;
+            uint16_t target = b.buf[idx].seq;
+            while (snLess(b.head, target)) awdlRxBaReleaseIdx(slot, b.head % b.size);
         }
-    };
-    int start = awdlRxBaHead % awdlRxBaSize;
-    uint16_t left = awdlRxBaN;
-    for (int idx = (awdlRxBaHead + 1) % awdlRxBaSize; idx != start && left; idx = (idx + 1) % awdlRxBaSize) {
-        if (!awdlRxReorderBuf[idx].used) continue;
-        left--;
-        uint32_t toTicks = awdlDataRxBaToMs ? awdlDataRxBaToMs : REORDER_TIMEOUT_TICKS;
-        if (ticks - awdlRxReorderBuf[idx].at < toTicks) continue;
-        awdlBaTimeout++;
-        releaseTo(awdlRxReorderBuf[idx].seq);
+        awdlRxBaReleaseHead(slot);
     }
-    while (awdlRxReorderBuf[awdlRxBaHead % awdlRxBaSize].used)
-        releaseTo(snInc(awdlRxBaHead));
 }
 
 void WTLWireless::awdlRxBar(const uint8_t *f, uint32_t flen) {
-    if (flen < 20 || !awdlRxBaActive || !awdlRxReorderBuf || !awdlRxBaSize) return;
-    awdlBarRx++;
+    if (flen < 20) return;
     uint16_t ctl = le16(f + 16), ssn = le16(f + 18) >> 4;
-    if ((ctl >> 12) != 0) return;
-    while (snLess(awdlRxBaHead, ssn)) {
-        int idx = awdlRxBaHead % awdlRxBaSize;
-        awdlRxBaHead = snInc(awdlRxBaHead);
-        AwdlRxSlot &s = awdlRxReorderBuf[idx];
-        if (!s.used) continue;
-        s.used = 0;
-        awdlRxBaN--;
-        rxAwdlDeliver(s.da, s.sa, s.data, s.len, s.amsdu != 0);
-    }
-    while (awdlRxReorderBuf[awdlRxBaHead % awdlRxBaSize].used) {
-        int idx = awdlRxBaHead % awdlRxBaSize;
-        awdlRxBaHead = snInc(awdlRxBaHead);
-        AwdlRxSlot &s = awdlRxReorderBuf[idx];
-        s.used = 0;
-        awdlRxBaN--;
-        rxAwdlDeliver(s.da, s.sa, s.data, s.len, s.amsdu != 0);
-    }
+    uint8_t tid = (uint8_t)(ctl >> 12);
+    int slot = awdlRxBaIndex(f + 10, tid);
+    if (slot < 0) return;
+    AwdlRxBaSession &b = awdlRxBa[slot];
+    if (!b.buf || !b.size) return;
+    awdlBarRx++;
+    while (snLess(b.head, ssn)) awdlRxBaReleaseIdx(slot, b.head % b.size);
+    awdlRxBaReleaseHead(slot);
 }

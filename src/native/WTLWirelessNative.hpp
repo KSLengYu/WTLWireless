@@ -22,6 +22,7 @@
 
 class WTLWirelessNativeIf;
 class WTLWirelessAwdlIf;
+class WTLWirelessLlwIf;
 struct apple80211_virt_if_create_data;
 
 class WTLWirelessNative : public IO80211Controller {
@@ -71,7 +72,10 @@ public:
     const uint8_t *stationAddress() const { return mac; }
 #if MTK_HAS_AWDL
     WTLWirelessAwdlIf *awdlInterface() const { return awdlIf; }
+    WTLWirelessLlwIf *llwInterface() const { return llwIf; }
     IOReturn createAwdlInterface(apple80211_virt_if_create_data *data);
+    IOReturn createLlwInterface(WTLWirelessAwdlIf *parent, const uint8_t llwAddr[6], char bsdOut[16]);
+    void dropLlwInterface();
 #endif
 
 private:
@@ -107,6 +111,7 @@ private:
     WTLWirelessNativeIf *iface = nullptr;
 #if MTK_HAS_AWDL
     WTLWirelessAwdlIf *awdlIf = nullptr;
+    WTLWirelessLlwIf *llwIf = nullptr;
 #endif
     bool awdlEnabled = false;
     uint8_t mac[6] = {};

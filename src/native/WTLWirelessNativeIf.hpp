@@ -98,6 +98,7 @@ private:
     static void cbRxAction(void *ctx, const uint8_t sa[6], const uint8_t *body, uint32_t bodyLen,
                            uint8_t channel, int8_t rssi);
     static void cbRxAwdlData(void *ctx, const uint8_t *ethFrame, uint32_t len);
+    static void cbAwdlAfStatus(void *ctx, const uint8_t peer[6], uint8_t status);
 #endif
     static IOReturn gatedTx(OSObject *owner, void *arg, void *, void *, void *);
     static IOReturn gatedSetEnabled(OSObject *owner, void *arg, void *, void *, void *);

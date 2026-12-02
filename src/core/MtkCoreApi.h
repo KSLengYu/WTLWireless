@@ -296,6 +296,8 @@ struct mtk_fe_callbacks_v4 {
     // Called on core work loop gate when an 802.11 Apple AWDL Data frame arrives (already decapsulated into a
     // 14-byte Ethernet header + payload: DA[6], SA[6], EtherType[2], payload). Must not sleep or call into core.
     void (*rx_awdl_data)(void *ctx, const uint8_t *eth_frame, uint32_t len);
+    // Called on core work loop gate when a unicast AWDL MIF (0x03) finishes TX (status 0 = MAC ACK, else TX fail).
+    void (*awdl_af_status)(void *ctx, const uint8_t peer[6], uint8_t status);
 };
 
 struct mtk_core_ops_v8 {
@@ -304,6 +306,8 @@ struct mtk_core_ops_v8 {
     // 802.11 Apple AWDL Data frame and transmitted on an active AWDL channel. Gate held.
     // Returns MTK_TX_OK, MTK_TX_STALL, or MTK_TX_DROPPED.
     int (*awdl_tx_data)(void *core, const uint8_t *eth_frame, uint32_t len);
+    // Queue one LLW Ethernet frame (same contract as awdl_tx_data, encapsulated with RFC 1042 LLC/SNAP). Gate held.
+    int (*llw_tx_data)(void *core, const uint8_t *eth_frame, uint32_t len);
 };
 
 #ifdef __cplusplus

@@ -8,6 +8,7 @@
 #include "WTLWirelessNativeIf.hpp"
 #if MTK_HAS_AWDL
 #include "WTLWirelessAwdlIf.hpp"
+#include "WTLWirelessLlwIf.hpp"
 #endif
 #include "MtkNativeAbi.hpp"
 #include "MtkNativeTrace.hpp"
@@ -64,6 +65,7 @@ bool commandAllowed(int cmd, bool allowAwdl) {
     case 0x152: case 0x155: case 0x156: case 0x157:         // AWDL_CCA..AWDL_LOW_LATENCY_STATISTICS
     case 0x15f: case 0x172: case 0x1a0: case 0x1a1:         // AWDL_SIDECAR_DIAGNOSTICS..AWDL_UMI_TX_PEER
     case 0x1b0: case 0x1d3:                                 // AWDL_CONFIG, AWDL_RTG_PEER_STATS_CONFIG
+    case 0x125: case 0x158:                                 // COMPANION_SKYWALK_IF_CREATE, LLW_PARAMS
         return allowAwdl;
 #endif
 #if defined(MTK_ABI_SEQUOIA)
@@ -401,13 +403,70 @@ void WTLWirelessNative::dropInterface() {
 }
 
 #if MTK_HAS_AWDL
+void WTLWirelessNative::dropLlwInterface() {
+    if (!llwIf) return;
+    WTLWirelessLlwIf *llw = llwIf;
+    llwIf = nullptr;
+    if (awdlIf) awdlIf->setCompanionLowLatencySkywalkInterface(nullptr);
+    llw->stop(this);
+    llw->detach(this);
+    llw->release();
+}
+
 void WTLWirelessNative::dropAwdlInterface() {
+    dropLlwInterface();
     if (!awdlIf) return;
     WTLWirelessAwdlIf *awdl = awdlIf;
     awdlIf = nullptr;
     awdl->stop(this);
     awdl->detach(this);
     awdl->release();
+}
+
+IOReturn WTLWirelessNative::createLlwInterface(WTLWirelessAwdlIf *parent, const uint8_t llwAddr[6], char bsdOut[16]) {
+    if (!awdlEnabled || !parent || !llwAddr) return kIOReturnUnsupported;
+    if (llwIf) {
+        if (bsdOut) {
+            const char *bsd = llwIf->getBSDName();
+            bzero(bsdOut, 16);
+            strlcpy(bsdOut, (bsd && bsd[0]) ? bsd : "llw0", 16);
+        }
+        return kIOReturnSuccess;
+    }
+    WTLWirelessLlwIf *llw = WTLWirelessLlwIf::withController(this, 9, 2, llwAddr);
+    if (!llw) {
+        nativeTrace(this, "llw:withController failed");
+        return kIOReturnNoMemory;
+    }
+    uint8_t block[0x130];
+    bzero(block, sizeof(block));
+    IOSkywalkEthernetInterface::RegistrationInfo *info = (IOSkywalkEthernetInterface::RegistrationInfo *)block;
+    llw->initRegistrationInfo(info, 1, 0x130);
+    put<uint32_t>(block, 0x0c, 3);
+    put<uint32_t>(block, 0x14, 2);
+    put<uint32_t>(block, 0x24, 0x80);
+    put<uint32_t>(block, 0x28, 0x80);
+    const char *prefix = "llw";
+    put<uint64_t>(block, 0x30, (uint64_t)(uintptr_t)prefix);
+    put<uint32_t>(block, 0x38, 0);
+    put<uint16_t>(block, 0x3c, 0x40);
+    put<uint32_t>(block, 0x40, 4);
+    memcpy(block + 0x108, llwAddr, 6);
+    if (!llw->startWithInfo(this, parent, info)) {
+        nativeTrace(this, "llw:startWithInfo failed");
+        parent->setCompanionLowLatencySkywalkInterface(nullptr);
+        llw->detach(this);
+        llw->release();
+        return kIOReturnError;
+    }
+    llwIf = llw;
+    if (bsdOut) {
+        const char *bsd = llw->getBSDName();
+        bzero(bsdOut, 16);
+        strlcpy(bsdOut, (bsd && bsd[0]) ? bsd : "llw0", 16);
+    }
+    nativeTrace(this, "llw:created %s", bsdOut ? bsdOut : "llw0");
+    return kIOReturnSuccess;
 }
 
 IOReturn WTLWirelessNative::createAwdlInterface(apple80211_virt_if_create_data *data) {
@@ -460,6 +519,7 @@ IOReturn WTLWirelessNative::createAwdlInterface(apple80211_virt_if_create_data *
 
 void WTLWirelessNative::quiesceFrontEnd() {
 #if MTK_HAS_AWDL
+    if (llwIf) llwIf->prepareForShutdown();
     if (awdlIf) awdlIf->prepareForShutdown();
 #endif
     if (iface) iface->prepareForShutdown();
@@ -479,6 +539,7 @@ bool WTLWirelessNative::willTerminate(IOService *provider, IOOptionBits options)
 void WTLWirelessNative::stop(IOService *provider) {
     quiesceFrontEnd();
 #if MTK_HAS_AWDL
+    dropLlwInterface();
     dropAwdlInterface();
 #endif
     dropInterface();
@@ -487,6 +548,7 @@ void WTLWirelessNative::stop(IOService *provider) {
 
 void WTLWirelessNative::free() {
 #if MTK_HAS_AWDL
+    dropLlwInterface();
     dropAwdlInterface();
 #endif
     dropInterface();

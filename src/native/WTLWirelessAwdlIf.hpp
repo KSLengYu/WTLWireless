@@ -52,6 +52,7 @@ public:
     static void txTick(OSObject *owner, IOTimerEventSource *);
     void enqueueRxAction(const uint8_t sa[6], const uint8_t *body, uint32_t bodyLen, uint8_t channel, int8_t rssi);
     void enqueueRxData(const uint8_t *ethFrame, uint32_t len);
+    void enqueueAfStatus(const uint8_t peer[6], uint8_t status);
     void noteTxSpace();
     static void awdlTick(OSObject *owner, IOTimerEventSource *);
 
@@ -108,6 +109,9 @@ private:
     struct PendingAfStatus { uint8_t peer[6]; uint8_t status; uint8_t delayTicks; };
     PendingAfStatus pendingAf[kPendingAfMax] = {};
     uint32_t pendingAfHead = 0, pendingAfTail = 0;
+    struct AwaitAf { uint8_t peer[6]; uint16_t ageMs; bool valid; };
+    static const uint32_t kAwaitAfMax = 8;
+    AwaitAf awaitAf[kAwaitAfMax] = {};
     bool txSpace = false, txPendingFull = false;
     uint32_t dataRxQueuedCount = 0, dataRxInjectedCount = 0, dataRxDropCount = 0;
     uint32_t dataTxOkCount = 0, dataTxDropCount = 0;
