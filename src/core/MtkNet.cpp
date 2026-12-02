@@ -1936,6 +1936,7 @@ int WTLWireless::awdlDevInfo(bool enable) {
             uniCmd(UNI_BAND_CONFIG, flt, sizeof(flt), false, nullptr, 0, nullptr);
         }
         awdlSetRxFilter(false);
+        awdlPromiscOn = false;
         awdlVifUp = enable && (awdlFltRc == 0);
         return awdlFltRc;
     }
@@ -1949,6 +1950,7 @@ int WTLWireless::awdlDevInfo(bool enable) {
         uniCmd(UNI_BAND_CONFIG, flt, sizeof(flt), false, nullptr, 0, nullptr);
     }
     awdlSetRxFilter(false);
+    awdlPromiscOn = false;
     awdlBssRc = uniCmd(UNI_BSS_INFO_UPDATE, bss, 4 + 32, false, nullptr, 0, nullptr);
     awdlDevRc = uniCmd(UNI_DEV_INFO_UPDATE, dev, sizeof(dev), false, nullptr, 0, nullptr);
     awdlVifUp = false;
@@ -2873,13 +2875,13 @@ int WTLWireless::awdlRoc(bool acquire, uint8_t ch, uint32_t dwellMs) {
 }
 
 void WTLWireless::awdlAbortNow(bool sendAbort) {
-    if (!awdlRocActive) return;
-    if (sendAbort && !fwDead && !awdlRocAborting)
+    if (awdlRocActive && sendAbort && !fwDead && !awdlRocAborting)
         awdlAbRc = awdlRoc(false, awdlRocCh, 0);
     if (!fwDead && (awdlPromiscOn || awdlSnifferOn)) {
         awdlSetRxFilter(false);
         awdlPromiscOn = false;
     }
+    if (!awdlRocActive) return;
     awdlRocActive = false;
     awdlRocAborting = false;
     awdlRocGrantSeen = false;
@@ -3531,15 +3533,17 @@ void WTLWireless::awdlService() {
         }
     }
     if (linkUp && tgtCh == wantCh) {
-        if (awdlPromiscOn) {
-            awdlSetRxFilter(false);
-            awdlPromiscOn = false;
-        }
         if (awdlKeepPmForSwitch || awdlPmState != 0) {
             if (portOpen && !fwDead) sendNullPm(false);
             awdlPmState = 0;
             awdlKeepPmForSwitch = false;
             awdlLastHomeTick = ticks;
+        }
+        // Keep AWDL RX filter/sniffer enabled on Home when Home == active AWDL channel (e.g. ch 149)
+        // because this path never enters awdlRoc().
+        if (!awdlPromiscOn && !scanWanted && !deauthPending) {
+            awdlSetRxFilter(true);
+            awdlPromiscOn = true;
         }
         awdlDrainTx(wantCh, false);
         if ((int32_t)(ticks - awdlNextDwellAt) >= 0) {
