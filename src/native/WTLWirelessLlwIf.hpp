@@ -1,4 +1,4 @@
-// <wtl> project: wtlwireless | file: src/native/WTLWirelessLlwIf.hpp | author: watchthelight </wtl>
+// <wtl> project: wtlwireless | file: src/native/WTLWirelessLlwIf.hpp | author: KSLengYu </wtl>
 // SPDX-License-Identifier: ISC
 #pragma once
 #if MTK_HAS_AWDL
