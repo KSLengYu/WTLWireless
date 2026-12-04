@@ -3538,7 +3538,8 @@ void WTLWireless::awdlService() {
                                                      ? ((!dataActive && (awdlDwellPhase & 15) == 15) ? 6 : socCh)
                                                      : ((awdlDwellPhase & 1) ? 149 : 6)));
     if (!awdlTuneCh && !rtgOnInfra && dataActive && linkUp && tgtCh > 14 && wantCh <= 14) wantCh = socCh;
-    if (awdlFollowPeerCh && !awdlTuneCh && socCh != 6u && linkUp && tgtCh > 14 && awdlG2OffsetValid && ucPeer >= 0) {
+    if (awdlFollowPeerCh && !awdlTuneCh && socCh != 6u && (!rtgOnInfra || llwStreamingNow || rtgActive) &&
+        linkUp && tgtCh > 14 && awdlG2OffsetValid && ucPeer >= 0) {
         uint32_t g2Now = awdlG2NowUs();
         uint8_t sl = 0; uint32_t inUs = 0, remUs = 0;
         if (awdlPeerSlotAt(ucPeer, g2Now, sl, inUs, remUs)) {

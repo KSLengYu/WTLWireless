@@ -616,7 +616,7 @@ void WTLWirelessAwdlIf::drainRxActions() {
             continue;
         }
         memcpy(dst, rxScratch.body, rxScratch.len);
-        if (ctl && ctl->rangingAllowed() && ctl->rangingSessionActive() && rxScratch.len >= 21) {
+        if (ctl && ctl->rangingAllowed() && (ctl->rangingSessionActive() || pickSocialChannel() == 6u) && rxScratch.len >= 21) {
             uint8_t *b = (uint8_t *)dst;
             if (b[0] == 0x7f && b[1] == 0x00 && b[2] == 0x17 && b[3] == 0xf2 && b[4] == 0x08) {
                 uint32_t o = 16;

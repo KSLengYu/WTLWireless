@@ -913,7 +913,7 @@ IOReturn WTLWirelessNativeIf::setRANGING_AUTHENTICATE(apple80211_ranging_authent
     if (lock) {
         IOLockLock(lock);
         memcpy(rangingAuthMac, mac, 6);
-        rangingAuthDelay = 1;
+        rangingAuthDelay = 10;
         rangingAuthPending = true;
         IOLockUnlock(lock);
     }
@@ -1009,7 +1009,7 @@ void WTLWirelessNativeIf::serviceRanging() {
     if (!active || peerCount == 0 || polls < kRangingMinPolls) return;
 
     WTLWirelessAwdlIf *awdl = ctl ? ctl->awdlInterface() : nullptr;
-    int32_t thresh = ctl ? ctl->rangingRssiThreshold() : -65;
+    int32_t thresh = ctl ? ctl->rangingRssiThreshold() : -60;
 
     bool fresh[kRangingMaxPeers] = {};
     int8_t rssi[kRangingMaxPeers] = {};

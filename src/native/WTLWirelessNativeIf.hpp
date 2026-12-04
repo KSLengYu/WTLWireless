@@ -186,9 +186,9 @@ private:
         uint8_t count;
     };
     static const uint32_t kRangingMaxPeers = 4;
-    static const uint32_t kRangingMinPolls = 3;       // 30 ms settle after setRANGING_START
+    static const uint32_t kRangingMinPolls = 50;      // 500 ms settle after setRANGING_START (lets display wake finish cleanly)
     static const uint32_t kRangingWaitPolls = 150;    // 1.5 s max wait for fresh Watch AWDL frame
-    static const uint32_t kRangingMaxAgeMs = 15000;   // accept AWDL peer frame seen within 15 s
+    static const uint32_t kRangingMaxAgeMs = 5000;    // accept AWDL peer frame seen within 5 s
     bool rangingAuthPending = false;
     uint8_t rangingAuthDelay = 0;
     uint8_t rangingAuthMac[6] = {};

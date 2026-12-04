@@ -120,7 +120,7 @@ private:
     bool awdlEnabled = false;
     bool rangingEnabled = false;
     bool rangingSessionOn = false;
-    int32_t rangingRssiThresh = -65;
+    int32_t rangingRssiThresh = -60;
     uint8_t mac[6] = {};
     uint32_t powerState = 0;                // what userland last set (apple80211_power_data +8)
     uint8_t countryCode[3] = {'X', 'Z', 0}; // Apple's "unknown country" code until the core's domain is published
