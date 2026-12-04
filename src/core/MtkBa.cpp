@@ -281,13 +281,20 @@ void WTLWireless::awdlBaAction(const uint8_t *f, uint32_t flen) {
         opAwdlTxAction(this, r, sizeof(r), baCh);
     } else if (action == 1 && flen >= 33) {
         uint16_t status = le16(f + 27), param = le16(f + 29);
-        if (ap.txBaState != 1 || f[26] != ap.txBaDialog) return;
-        if (status) { ap.txBaState = 3; return; }
+        uint8_t tid = (param >> 2) & 0xf;
+        if (tid != 0 && tid != 7) return;
+        uint8_t &st = (tid == 7) ? ap.txBa7State : ap.txBaState;
+        uint8_t &dlg = (tid == 7) ? ap.txBa7Dialog : ap.txBaDialog;
+        uint8_t &reqs = (tid == 7) ? ap.txBa7Reqs : ap.txBaReqs;
+        uint16_t ssn = (tid == 7) ? ap.txBa7Ssn : ap.txBaSsn;
+        uint16_t &bwin = (tid == 7) ? ap.txBa7Win : ap.txBaWin;
+        if (st != 1 || f[26] != dlg) return;
+        if (status) { st = 3; return; }
         uint16_t win = param >> 6;
         if (!win || win > MTK_BA_WIN) win = MTK_BA_WIN;
-        int rc = staBaFor(1, ap.wcid, 1, 0, ap.txBaSsn, win, true, true);
-        ap.txBaState = rc ? 3 : 2;
-        if (!rc) { ap.txBaWin = win; ap.txBaReqs = 0; awdlBaTxSessions++; }
+        int rc = staBaFor(1, ap.wcid, 1, tid, ssn, win, true, true);
+        st = rc ? 3 : 2;
+        if (!rc) { bwin = win; reqs = 0; awdlBaTxSessions++; }
     } else if (action == 2 && flen >= 28) {
         uint16_t param = le16(f + 26);
         uint8_t tid = (param >> 12) & 0xf;
@@ -297,34 +304,53 @@ void WTLWireless::awdlBaAction(const uint8_t *f, uint32_t flen) {
         if (peerOrig && (tid == 0 || tid == 7) && slot >= 0) {
             awdlRxBaStopSlot(slot, true);
             staBaFor(1, ap.wcid, 1, tid, 0, 0, false, false);
-        } else if (!peerOrig && tid == 0) {
-            staBaFor(1, ap.wcid, 1, 0, 0, 0, true, false);
-            ap.txBaState = 0;
-            ap.txBaReqs = 0;
-            ap.txBaNextTick = ticks + 1000;
+        } else if (!peerOrig && (tid == 0 || tid == 7)) {
+            staBaFor(1, ap.wcid, 1, tid, 0, 0, true, false);
+            if (tid == 7) {
+                ap.txBa7State = 0;
+                ap.txBa7Reqs = 0;
+                ap.txBa7NextTick = ticks + 1000;
+            } else {
+                ap.txBaState = 0;
+                ap.txBaReqs = 0;
+                ap.txBaNextTick = ticks + 1000;
+            }
         }
     }
 }
 
-void WTLWireless::awdlTxBaRequest(int pIdx) {
+void WTLWireless::awdlTxBaRequest(int pIdx, uint8_t tid) {
+    if (tid != 0 && tid != 7) return;
     AwdlPeer &ap = awdlPeers[pIdx];
-    if (!ap.hasTxsSeq) return;
+    bool hasSeq = (tid == 7) ? ap.hasLlwTxsSeq : ap.hasTxsSeq;
+    if (!hasSeq) return;
+    uint16_t lastSeq = (tid == 7) ? ap.lastLlwTxsSeq : ap.lastTxsSeq;
+    uint8_t &dlg = (tid == 7) ? ap.txBa7Dialog : ap.txBaDialog;
+    uint8_t &st = (tid == 7) ? ap.txBa7State : ap.txBaState;
+    uint8_t &reqs = (tid == 7) ? ap.txBa7Reqs : ap.txBaReqs;
+    uint16_t &ssn = (tid == 7) ? ap.txBa7Ssn : ap.txBaSsn;
+    uint32_t &nextTick = (tid == 7) ? ap.txBa7NextTick : ap.txBaNextTick;
     uint8_t r[24 + 9];
     buildBaHeader(r, ap.mac, awdlMac, kBaAwdlBssid, 0);
-    ap.txBaDialog = (uint8_t)(ap.txBaDialog + 1);
-    if (!ap.txBaDialog) ap.txBaDialog = 1;
-    r[26] = ap.txBaDialog;
+    if (tid == 7) {
+        dlg = (uint8_t)(0x80u | ((dlg + 1u) & 0x7fu));
+        if (dlg == 0x80u) dlg = 0x81u;
+    } else {
+        dlg = (uint8_t)(dlg + 1);
+        if (!dlg) dlg = 1;
+    }
+    r[26] = dlg;
     uint16_t win = (awdlDataTxAgg && awdlDataTxAgg < MTK_BA_WIN) ? awdlDataTxAgg : MTK_BA_WIN;
-    put16(r + 27, (uint16_t)(0x2 | (0 << 2) | (win << 6)));
+    put16(r + 27, (uint16_t)(0x2 | ((tid & 0xfu) << 2) | (win << 6)));
     put16(r + 29, 0);
-    ap.txBaSsn = (uint16_t)((ap.lastTxsSeq + 1) & SN_MASK);
-    put16(r + 31, (uint16_t)(ap.txBaSsn << 4));
+    ssn = (uint16_t)((lastSeq + 1) & SN_MASK);
+    put16(r + 31, (uint16_t)(ssn << 4));
     uint8_t curCh = (awdlRocActive || awdlScanRunning) ? awdlRocCh : (linkUp && tgtCh ? tgtCh : 149u);
     uint8_t baCh = (curCh > 14 && awdlPeerHasCh(pIdx, curCh)) ? curCh : 149u;
     opAwdlTxAction(this, r, sizeof(r), baCh);
-    ap.txBaState = 1;
-    ap.txBaReqs++;
-    ap.txBaNextTick = ticks + 2000;
+    st = 1;
+    reqs++;
+    nextTick = ticks + 2000;
 }
 
 void WTLWireless::awdlRxBaReleaseIdx(int slot, int idx) {

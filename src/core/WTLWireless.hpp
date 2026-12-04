@@ -346,7 +346,7 @@ private:
     void rxBaTimeouts();
     void rxBar(const uint8_t *f, uint32_t flen);
     void awdlBaAction(const uint8_t *f, uint32_t flen);
-    void awdlTxBaRequest(int pIdx);
+    void awdlTxBaRequest(int pIdx, uint8_t tid = 0);
     int awdlRxBaIndex(const uint8_t peerMac[6], uint8_t tid) const;
     int awdlRxBaFindOrAlloc(uint16_t wcid, uint8_t tid);
     void awdlRxBaReleaseIdx(int slot, int idx);
@@ -610,7 +610,11 @@ private:
     uint32_t awdlRxSnapOk = 0, awdlRxSnapFull = 0, awdlRxSnapShort = 0, awdlRxFragFrames = 0;
     uint8_t awdlRxCtxFlags = 0;
     char awdlBadLlcHex[128] = {}, awdlBadLlcBigHex[128] = {}, awdlSnapDiagHex[128] = {};
-    uint32_t awdlLlwTxsCount = 0, awdlLlwTxsErr = 0, awdlLlwTxsLast[8] = {}, awdlLlwLastRxTick = 0;
+    uint32_t awdlLlwTxsCount = 0, awdlLlwTxsErr = 0, awdlLlwTxsLast[8] = {}, awdlLlwLastRxTick = 0, awdlLlwLastTxTick = 0;
+    bool awdlLlwRecent(uint32_t windowMs) const {
+        return (awdlLlwLastRxTick != 0 && (uint32_t)(ticks - awdlLlwLastRxTick) < windowMs) ||
+               (awdlLlwLastTxTick != 0 && (uint32_t)(ticks - awdlLlwLastTxTick) < windowMs);
+    }
     char awdlLlwTxWireHex[160] = {}, awdlLlwTxIpHex[160] = {};
     char awdlLlwRxWireHex[160] = {}, awdlLlwRxIpHex[160] = {};
     struct AwdlDupSlot { uint8_t sa[6]; uint8_t tid; uint8_t used; uint16_t sc; };
@@ -657,6 +661,10 @@ private:
         uint8_t txBaState, txBaDialog, txBaReqs;
         uint16_t txBaSsn, txBaWin, lastTxsSeq;
         uint32_t txBaNextTick, txUcCount;
+        bool txLlwSeen, hasLlwTxsSeq;
+        uint8_t txBa7State, txBa7Dialog, txBa7Reqs;
+        uint16_t txBa7Ssn, txBa7Win, lastLlwTxsSeq;
+        uint32_t txBa7NextTick, txLlwCount;
     };
     AwdlPeer awdlPeers[kAwdlMaxPeers] = {};
     struct AwdlRxSlot { uint32_t at; uint16_t len; uint16_t seq; uint8_t amsdu; uint8_t used; uint8_t da[6]; uint8_t sa[6]; uint8_t data[1600]; };
