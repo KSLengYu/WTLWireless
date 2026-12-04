@@ -51,6 +51,7 @@ public:
     uint32_t submitPackets(IOSkywalkPacket *const *packets, uint32_t count);
     static void txTick(OSObject *owner, IOTimerEventSource *);
     void enqueueRxAction(const uint8_t sa[6], const uint8_t *body, uint32_t bodyLen, uint8_t channel, int8_t rssi);
+    bool lookupPeerRssi(const uint8_t mac[6], int8_t *rssiOut, uint8_t *chOut, uint32_t *ageMsOut, uint32_t maxAgeMs);
     void enqueueRxData(const uint8_t *ethFrame, uint32_t len);
     void enqueueAfStatus(const uint8_t peer[6], uint8_t status);
     void noteTxSpace();
@@ -100,6 +101,10 @@ private:
     AwdlRxItem *rxRing = nullptr;
     AwdlRxItem rxScratch = {};
     uint32_t rxHead = 0, rxTail = 0;
+    struct AwdlPeerRssi { uint8_t mac[6]; uint8_t ch; int8_t rssi; uint64_t lastNs; bool valid; };
+    static const uint32_t kPeerRssiMax = 16;
+    AwdlPeerRssi peerRssi[kPeerRssiMax] = {};
+    uint32_t peerRssiNext = 0;
     struct AwdlDataRxItem { uint16_t len; uint8_t bytes[1600]; };
     AwdlDataRxItem *dataRxRing = nullptr;
     AwdlDataRxItem dataRxScratch = {};

@@ -698,6 +698,9 @@ void WTLWirelessNativeIf::tick(OSObject *owner, IOTimerEventSource *) {
     if ((i->ticks % 250) == 0) i->followAddress();   // twice a second: the BSD address the core must answer to
     if ((i->ticks % (10 / kTickMs)) == 0) i->serviceScan();
     if ((i->ticks % (10 / kTickMs)) == 0) i->serviceJoin();
+#if MTK_HAS_AWDL
+    if ((i->ticks % (10 / kTickMs)) == 0) i->serviceRanging();
+#endif
     if ((i->ticks % 500) == 0) {                 // once a second at the 2 ms tick
         uint32_t received, dropped, full, oversize, peak;
         IOLockLock(i->lock);

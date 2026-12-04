@@ -554,6 +554,8 @@ void WTLWireless::quiesce(const char *why) {
     awdlRocGrantSeen = false;
     awdlPromiscOn = false;
     scanRunning = false;
+    scanCancelWanted = false;
+    scanCancelSent = false;
     awdlScanRunning = false;
     if (quiesced || !pci || !mmio || !chipConfirmed) return;
     quiesced = true;

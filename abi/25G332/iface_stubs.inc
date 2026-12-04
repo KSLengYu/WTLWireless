@@ -298,9 +298,11 @@ IOReturn WTLWirelessNativeIf::setLEAKY_AP_STATS_MODE(apple80211_leaky_ap_setting
 IOReturn WTLWirelessNativeIf::setPRIVATE_MAC(apple80211_private_mac_data* a1) { nativeCall(ctl, 'S', 567); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setRESET_CHIP(apple80211_reset_command* a1) { nativeCall(ctl, 'S', 568); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setCRASH(apple80211_crash_command* a1) { nativeCall(ctl, 'S', 569); return kIOReturnUnsupported; }
+#if !MTK_HAS_AWDL
 IOReturn WTLWirelessNativeIf::setRANGING_ENABLE(apple80211_ranging_enable_request_t* a1) { nativeCall(ctl, 'S', 570); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setRANGING_START(apple80211_ranging_start_request_t* a1) { nativeCall(ctl, 'S', 571); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setRANGING_AUTHENTICATE(apple80211_ranging_authenticate_request_t* a1) { nativeCall(ctl, 'S', 572); return kIOReturnUnsupported; }
+#endif
 IOReturn WTLWirelessNativeIf::setTKO_PARAMS(apple80211_tko_params* a1) { nativeCall(ctl, 'S', 573); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setBTCOEX_PROFILE(apple80211_btcoex_profile* a1) { nativeCall(ctl, 'S', 574); return kIOReturnUnsupported; }
 IOReturn WTLWirelessNativeIf::setBTCOEX_PROFILE_ACTIVE(apple80211_btcoex_profile_active_data* a1) { nativeCall(ctl, 'S', 575); return kIOReturnUnsupported; }

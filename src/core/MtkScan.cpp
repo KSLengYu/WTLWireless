@@ -670,6 +670,7 @@ int WTLWireless::scanStart() {
     scanSeq = (uint8_t)((scanSeq % 0x7f) + 1);
     bssGen++;
     w[0] = (uint8_t)(((bandIdx() & 1) << 7) | scanSeq);   // seq_num | band_idx << 7 (0xff truncates to 1)
+    scanActiveSeq = w[0];
     w += 4;
     put16(w, 1); put16(w + 2, 20);                // UNI_SCAN_REQ
     w[4] = 1;                                     // active (the firmware stays passive on NO_IR channels)
@@ -701,27 +702,61 @@ int WTLWireless::scanStart() {
         if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }   // the fallback must not wait forever
         return rc;
     }
+    scanCancelWanted = false;
+    scanCancelSent = false;
+    scanCancelAt = 0;
     scanRunning = true;
     scans++;
     return 0;
+}
+
+// Cancel an active firmware scan (MT7925 UNI_SCAN_REQ cmd 0x16, TLV tag UNI_SCAN_CANCEL = 2, len 8).
+int WTLWireless::scanCancel() {
+    uint8_t buf[12] = {};
+    buf[0] = scanActiveSeq;                       // exact seq_num | (band_idx << 7) sent in scanStart()
+    buf[1] = 0;                                   // bss_idx 0
+    put16(buf + 4, 2);                            // UNI_SCAN_CANCEL
+    put16(buf + 6, 8);                            // sizeof(scan_cancel_tlv)
+    int rc = uniCmd(UNI_SCAN_REQ, buf, sizeof(buf), false, nullptr, 0, nullptr);
+    setNum("MtkW4ScanCancelRc", (uint32_t)rc);
+    return rc;
 }
 
 // Tick: finish a running scan half a second after SCAN_DONE (or at the 20 s limit), start a wanted one when
 // the radio is free (idle, or associated: the firmware scans around the association)
 void WTLWireless::scanService() {
     if (scanRunning) {
+        if (scanCancelWanted && !scanCancelSent && !fwDead) {
+            int crc = scanCancel();
+            scanCancelSent = true;
+            scanCancelAt = ticks;
+            if (crc == 0) {
+                scanCancels++;
+                setNum("MtkW4ScanCancel", scanCancels);
+            } else {
+                scanCancelWanted = false;          // firmware refused cancel: wait for normal completion
+            }
+        }
         if (scanDone && !scanDoneAt) scanDoneAt = ticks;
-        bool finish = (scanDoneAt && ticks - scanDoneAt >= SCAN_SETTLE_TICKS) || ticks - scanStartedAt >= SCAN_TIMEOUT_TICKS;
+        bool cancelFinish = scanCancelWanted && scanCancelSent &&
+                            (scanDone || (uint32_t)(ticks - scanCancelAt) >= 200u);
+        bool finish = cancelFinish ||
+                      (scanDoneAt && ticks - scanDoneAt >= SCAN_SETTLE_TICKS) ||
+                      ticks - scanStartedAt >= SCAN_TIMEOUT_TICKS;
         if (!finish) return;
         scanRunning = false;
+        scanCancelWanted = false;
+        scanCancelSent = false;
+        scanCancelAt = 0;
         scanFinishedAt = ticks;
         scanEverDone = true;
         if (!firstScanDoneAt) firstScanDoneAt = ticks;
-        if (!scanDoneAt) scanFails++;
+        if (!scanDoneAt && !cancelFinish) scanFails++;
         setNum("MtkW4ScanDone", scanDoneAt ? scanDoneAt - scanStartedAt : 0xffffffff);
         publishScan();
         if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
-        if (feScanDone && fe.ctx) feScanDone(fe.ctx, scanDoneAt ? 0 : -1, (uint32_t)nBss);
+        if (feScanDone && fe.ctx) feScanDone(fe.ctx, (scanDoneAt || cancelFinish) ? 0 : -1, (uint32_t)nBss);
+        if (cancelFinish && awdlOn && awdlSocialCh == 6u) awdlNextDwellAt = ticks;
         cmKick = true;
         return;
     }

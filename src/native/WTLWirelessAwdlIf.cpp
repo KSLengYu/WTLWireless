@@ -5,6 +5,7 @@
 #include "WTLWirelessNative.hpp"
 #include "MtkNativeTrace.hpp"
 #include <IOKit/IOLib.h>
+#include <kern/clock.h>
 #include <net/ethernet.h>
 #include <string.h>
 #include <sys/kpi_mbuf.h>
@@ -61,6 +62,12 @@ inline void store(void *d, size_t off, T v) { memcpy((uint8_t *)d + off, &v, siz
 template <typename T>
 inline T load(const void *d, size_t off) { T v; memcpy(&v, (const uint8_t *)d + off, sizeof(v)); return v; }
 inline void rel(OSObject *o) { if (o) o->release(); }
+inline uint64_t uptimeNs() {
+    uint64_t abstime = 0, ns = 0;
+    clock_get_uptime(&abstime);
+    absolutetime_to_nanoseconds(abstime, &ns);
+    return ns;
+}
 } // namespace
 
 // ---- creation and start --------------------------------------------------------------------------------------------------
@@ -520,7 +527,22 @@ void WTLWirelessAwdlIf::enqueueRxAction(const uint8_t sa[6], const uint8_t *body
         rxDropCount++;
         return;
     }
+    uint64_t nowNs = uptimeNs();
     IOLockLock(rxLock);
+    int32_t slot = -1;
+    int32_t emptySlot = -1;
+    for (uint32_t k = 0; k < kPeerRssiMax; k++) {
+        if (peerRssi[k].valid && memcmp(peerRssi[k].mac, sa, 6) == 0) { slot = (int32_t)k; break; }
+        if (!peerRssi[k].valid && emptySlot < 0) emptySlot = (int32_t)k;
+    }
+    if (slot < 0) slot = (emptySlot >= 0) ? emptySlot : (int32_t)(peerRssiNext++ % kPeerRssiMax);
+    AwdlPeerRssi &pr = peerRssi[slot];
+    memcpy(pr.mac, sa, 6);
+    pr.ch = channel;
+    pr.rssi = rssi;
+    pr.lastNs = nowNs;
+    pr.valid = true;
+
     uint32_t next = (rxHead + 1) % kRxActionRing;
     if (next == rxTail) {
         rxDropCount++;
@@ -535,6 +557,37 @@ void WTLWirelessAwdlIf::enqueueRxAction(const uint8_t sa[6], const uint8_t *body
         rxQueuedCount++;
     }
     IOLockUnlock(rxLock);
+}
+
+bool WTLWirelessAwdlIf::lookupPeerRssi(const uint8_t mac[6], int8_t *rssiOut, uint8_t *chOut,
+                                       uint32_t *ageMsOut, uint32_t maxAgeMs) {
+    if (!rxLock || !mac) {
+        if (rssiOut) *rssiOut = -128;
+        if (chOut) *chOut = 0;
+        if (ageMsOut) *ageMsOut = ~0u;
+        return false;
+    }
+    uint64_t nowNs = uptimeNs();
+    bool found = false;
+    int8_t rssi = -128;
+    uint8_t ch = 0;
+    uint64_t ageMs = ~0ull;
+    IOLockLock(rxLock);
+    for (uint32_t k = 0; k < kPeerRssiMax; k++) {
+        const AwdlPeerRssi &pr = peerRssi[k];
+        if (pr.valid && memcmp(pr.mac, mac, 6) == 0) {
+            found = true;
+            rssi = pr.rssi;
+            ch = pr.ch;
+            ageMs = (nowNs >= pr.lastNs) ? ((nowNs - pr.lastNs) / 1000000ull) : 0ull;
+            break;
+        }
+    }
+    IOLockUnlock(rxLock);
+    if (rssiOut) *rssiOut = rssi;
+    if (chOut) *chOut = ch;
+    if (ageMsOut) *ageMsOut = found ? (uint32_t)(ageMs > 0xffffffffull ? 0xffffffffu : ageMs) : ~0u;
+    return found && ageMs <= (uint64_t)maxAgeMs;
 }
 
 void WTLWirelessAwdlIf::drainRxActions() {
@@ -563,6 +616,23 @@ void WTLWirelessAwdlIf::drainRxActions() {
             continue;
         }
         memcpy(dst, rxScratch.body, rxScratch.len);
+        if (ctl && ctl->rangingAllowed() && ctl->rangingSessionActive() && rxScratch.len >= 21) {
+            uint8_t *b = (uint8_t *)dst;
+            if (b[0] == 0x7f && b[1] == 0x00 && b[2] == 0x17 && b[3] == 0xf2 && b[4] == 0x08) {
+                uint32_t o = 16;
+                while (o + 3u <= rxScratch.len) {
+                    uint8_t t = b[o];
+                    uint16_t tl = load<uint16_t>(b, o + 1);
+                    if (o + 3u + tl > rxScratch.len) break;
+                    if (t == 0x06 && tl >= 2) {
+                        // Set Data Path State TLV bit 14 (0x4000) while ranging is enabled so IO80211AWDLPeer marks rangeable=1
+                        b[o + 4] |= 0x40u;
+                        break;
+                    }
+                    o += 3u + tl;
+                }
+            }
+        }
         mbuf_setlen(m, rxScratch.len);
         mbuf_pkthdr_setlen(m, rxScratch.len);
 

@@ -143,6 +143,7 @@ private:
     int devInfo(bool enable);
     uint8_t bandIdx() const { return (chip->quirks & MTK_Q_BAND_IDX) ? devBand : 0xff; }
     int scanStart();
+    int scanCancel();
     void scanService();
     void bssAge();
     void bssNote(const uint8_t *frame, uint32_t len, const char *ssid, uint8_t ssidLen, uint8_t ch, int8_t rssi);
@@ -402,6 +403,9 @@ private:
     bool scanRunning = false, scanWanted = false, scanEverDone = false;
     uint32_t scanStartedAt = 0, scanDoneAt = 0, scanFinishedAt = 0, scanDeferAt = 0, scans = 0, scanFails = 0;
     uint8_t scanSeq = 0;
+    bool scanCancelWanted = false, scanCancelSent = false;
+    uint32_t scanCancelAt = 0, scanCancels = 0;
+    uint8_t scanActiveSeq = 0;
     uint8_t devBand = 0;                       // MTK_Q_BAND_IDX chips: band_idx of the DEV_INFO record (0 2.4 GHz, 1 5 and 6 GHz)
     bool userScanPending = false;              // a userspace scan: the auto-open fallback waits for its outcome
     uint32_t userScanDoneAt = 0, firstScanDoneAt = 0;

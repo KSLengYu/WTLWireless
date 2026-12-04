@@ -73,6 +73,10 @@ public:
 #if MTK_HAS_AWDL
     WTLWirelessAwdlIf *awdlInterface() const { return awdlIf; }
     WTLWirelessLlwIf *llwInterface() const { return llwIf; }
+    bool rangingAllowed() const { return rangingEnabled; }
+    int32_t rangingRssiThreshold() const { return rangingRssiThresh; }
+    bool rangingSessionActive() const { return __atomic_load_n(&rangingSessionOn, __ATOMIC_ACQUIRE); }
+    void setRangingSessionActive(bool on) { __atomic_store_n(&rangingSessionOn, on, __ATOMIC_RELEASE); }
     IOReturn createAwdlInterface(apple80211_virt_if_create_data *data);
     IOReturn createLlwInterface(WTLWirelessAwdlIf *parent, const uint8_t llwAddr[6], char bsdOut[16]);
     void dropLlwInterface();
@@ -114,6 +118,9 @@ private:
     WTLWirelessLlwIf *llwIf = nullptr;
 #endif
     bool awdlEnabled = false;
+    bool rangingEnabled = false;
+    bool rangingSessionOn = false;
+    int32_t rangingRssiThresh = -65;
     uint8_t mac[6] = {};
     uint32_t powerState = 0;                // what userland last set (apple80211_power_data +8)
     uint8_t countryCode[3] = {'X', 'Z', 0}; // Apple's "unknown country" code until the core's domain is published

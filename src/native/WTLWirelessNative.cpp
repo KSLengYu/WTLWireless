@@ -33,7 +33,7 @@ inline void rel(void *o) { if (o) ((OSObject *)o)->release(); }
 
 // Requests the controller or the interface answer with a handler whose layout was read from Apple's driver. Everything else is
 // refused with ENOTSUP, which userland treats as "not supported" and carries on (the reference's call recorder proved it).
-bool commandAllowed(int cmd, bool allowAwdl) {
+bool commandAllowed(int cmd, bool allowAwdl, bool allowRanging) {
     switch (cmd) {
     case 0x2b: case 0x2c:                                   // DRIVER_VERSION, HARDWARE_VERSION (updateStaticProperties)
     case 0x0c: case 0x13: case 0x33:                        // CARD_CAPABILITIES, POWER, COUNTRY_CODE
@@ -67,6 +67,8 @@ bool commandAllowed(int cmd, bool allowAwdl) {
     case 0x1b0: case 0x1d3:                                 // AWDL_CONFIG, AWDL_RTG_PEER_STATS_CONFIG
     case 0x125: case 0x158:                                 // COMPANION_SKYWALK_IF_CREATE, LLW_PARAMS
         return allowAwdl;
+    case 0xf1: case 0xf2: case 0xf3:                        // RANGING_ENABLE, RANGING_START, RANGING_AUTHENTICATE
+        return allowAwdl && allowRanging;
 #endif
 #if defined(MTK_ABI_SEQUOIA)
     // HW_ADDR: WCLConfigManager::loadHwMacAddr after the 0x31 event. The 0x37 above is the GUARD_INTERVAL ioctl, not the
@@ -204,6 +206,15 @@ bool WTLWirelessNative::start(IOService *provider) {
     uint32_t awdlFlag = 0;                                  // opt-in (boot-arg mtkawdl=1)
     PE_parse_boot_argn("mtkawdl", &awdlFlag, sizeof(awdlFlag));
     awdlEnabled = (MTK_HAS_AWDL && awdlFlag != 0);
+    uint32_t rangingFlag = 1;                               // on by default when AWDL is enabled (boot-arg mtkranging=0 disables)
+    PE_parse_boot_argn("mtkranging", &rangingFlag, sizeof(rangingFlag));
+    rangingEnabled = awdlEnabled && (rangingFlag != 0);
+    int32_t rssiArg = -65;
+    if (PE_parse_boot_argn("mtkrangingrssi", &rssiArg, sizeof(rssiArg))) {
+        if (rssiArg > -20) rssiArg = -20;
+        if (rssiArg < -95) rssiArg = -95;
+        rangingRssiThresh = rssiArg;
+    }
     // v8 adds AWDL Data TX/RX, v7 Action/dwell, v6 chip facts, v5 rate details and country code.
     uint32_t maxOps = awdlEnabled ? 8 : 6;
     PE_parse_boot_argn("mtknativeops", &maxOps, sizeof(maxOps));
@@ -327,6 +338,11 @@ bool WTLWirelessNative::start(IOService *provider) {
     nativeTrace(this, "ctl:media auto=%u", mediaOK);
     setProperty("MtkNativeVersion", MTK_NATIVE_VERSION);
     setProperty("MtkNativeAbiGeneration", MTK_ABI_GENERATION);
+    {
+        char rs[64];
+        snprintf(rs, sizeof(rs), "en=%u thresh=%d", rangingEnabled ? 1u : 0u, (int)rangingRssiThresh);
+        setProperty("MtkNativeRanging", rs);
+    }
     registerService();
     OSBoolean *withIf = OSDynamicCast(OSBoolean, getProperty("MtkNativeInterface"));
     uint32_t wantIf = withIf && withIf->isTrue();
@@ -612,7 +628,7 @@ IOReturn WTLWirelessNative::newUserClient(task_t task, void *securityID, UInt32 
 
 int WTLWirelessNative::isCommandProhibited(int cmd) {
     nativeCall(this, 'I', (uint32_t)cmd);
-    if (commandAllowed(cmd, awdlEnabled)) return 0;
+    if (commandAllowed(cmd, awdlEnabled, rangingEnabled)) return 0;
     if ((++rejected & 63) == 1) setProperty("MtkNativeRejected", (uint64_t)rejected, 32);
     return kProhibited;
 }

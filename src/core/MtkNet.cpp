@@ -768,6 +768,8 @@ int WTLWireless::reload(const char *why) {
     bool scanWasRunning = scanRunning;
     joinTeardown(0);
     scanRunning = false;
+    scanCancelWanted = false;
+    scanCancelSent = false;
     if (scanWasRunning && feScanDone && fe.ctx) feScanDone(fe.ctx, -1, 0);
     for (uint16_t i = 0; i < txData.n; i++) txBusy[i] = false;
     txInFlight = 0;
@@ -1998,6 +2000,11 @@ int WTLWireless::opAwdlSetState(void *core, int enabled, const uint8_t mac[6], u
     if (socialCh && socialCh != self->awdlSocialCh) {
         self->awdlSocialCh = socialCh;
         if (self->awdlVifUp) self->awdlDevDirty = true;
+    }
+    if (on && socialCh == 6) {
+        self->awdlNextDwellAt = self->ticks;
+        self->awdlSyncAlignUntil = 0;
+        if (self->scanRunning) self->scanCancelWanted = true;
     }
     if (on) {
         if (!self->awdlDataTxQ)
@@ -3314,10 +3321,11 @@ bool WTLWireless::awdlShouldDeferScan() const {
     bool unicastActive = awdlUnicastActiveUntil != 0 && (int32_t)(awdlUnicastActiveUntil - ticks) > 0;
     bool rtgActive = awdlRtgUntil != 0 && (int32_t)(awdlRtgUntil - ticks) > 0;
     bool llwActive = awdlLlwRecent(4000u);
-    bool anyDataActive = unicastActive || rtgActive || llwActive ||
+    bool assistDisc = awdlOn && awdlSocialCh == 6u;
+    bool anyDataActive = unicastActive || rtgActive || llwActive || assistDisc ||
                          (awdlDataActiveUntil != 0 && (int32_t)(awdlDataActiveUntil - ticks) > 0);
     if (!linkUp || !anyDataActive) return false;
-    uint32_t limit = (unicastActive || rtgActive || llwActive) ? 120000u : 20000u;
+    uint32_t limit = (unicastActive || rtgActive || llwActive) ? 120000u : (assistDisc ? 15000u : 20000u);
     return !scanDeferAt || (uint32_t)(ticks - scanDeferAt) < limit;
 }
 
@@ -3401,7 +3409,7 @@ void WTLWireless::awdlService() {
                             : awdlTuneCooldown;
     if (awdlRocActive) {
         uint32_t baseDwell = awdlRocDwell ? awdlRocDwell : activeDwell;
-        uint32_t curDwell = (linkUp && tgtCh > 14 && awdlRocCh <= 14 && baseDwell > 60) ? 60 : baseDwell;
+        uint32_t curDwell = (linkUp && tgtCh > 14 && awdlRocCh <= 14 && awdlSocialCh != 6u && baseDwell > 60) ? 60 : baseDwell;
         if (!awdlRocAborting && !awdlRocGrantSeen &&
             awdlRocGrant && awdlRocGrantTok == awdlRocTok && awdlRocStatus == 0) {
             awdlRocGrantSeen = true;
@@ -3530,7 +3538,7 @@ void WTLWireless::awdlService() {
                                                      ? ((!dataActive && (awdlDwellPhase & 15) == 15) ? 6 : socCh)
                                                      : ((awdlDwellPhase & 1) ? 149 : 6)));
     if (!awdlTuneCh && !rtgOnInfra && dataActive && linkUp && tgtCh > 14 && wantCh <= 14) wantCh = socCh;
-    if (awdlFollowPeerCh && !awdlTuneCh && linkUp && tgtCh > 14 && awdlG2OffsetValid && ucPeer >= 0) {
+    if (awdlFollowPeerCh && !awdlTuneCh && socCh != 6u && linkUp && tgtCh > 14 && awdlG2OffsetValid && ucPeer >= 0) {
         uint32_t g2Now = awdlG2NowUs();
         uint8_t sl = 0; uint32_t inUs = 0, remUs = 0;
         if (awdlPeerSlotAt(ucPeer, g2Now, sl, inUs, remUs)) {
@@ -3629,7 +3637,7 @@ void WTLWireless::awdlService() {
         (!waitHold && (hasTx || (awdlFollowPeerCh && ucPeer >= 0)) && (int32_t)(ticks - awdlRocEndAt) >= (int32_t)activeCd)) {
         awdlSyncAlignUntil = 0;
         awdlSyncAlignForData = false;
-        uint32_t rocDwell = (wantCh == 6 && linkUp && tgtCh > 14) ? 80 : activeDwell;
+        uint32_t rocDwell = (wantCh == 6 && linkUp && tgtCh > 14) ? (awdlSocialCh == 6u ? 120u : 80u) : activeDwell;
         if (rtgOnInfra && wantCh == 149u) rocDwell = 100;
         if (wantCh > 14u && (wantCh == 149u || (awdlFollowPeerCh && ucPeer >= 0)) &&
             (hasTx || ucPeer >= 0) && awdlG2OffsetValid) {

@@ -179,6 +179,25 @@ private:
     static IOReturn gatedDisconnect(OSObject *owner, void *, void *, void *, void *);
     static IOReturn gatedStatus(OSObject *owner, void *, void *, void *, void *);
     static IOReturn gatedFindBss(OSObject *owner, void *bssid, void *found, void *, void *);
+#if MTK_HAS_AWDL
+    struct RangingPeerReq {
+        uint8_t mac[6];
+        uint8_t ch;
+        uint8_t count;
+    };
+    static const uint32_t kRangingMaxPeers = 4;
+    static const uint32_t kRangingMinPolls = 3;       // 30 ms settle after setRANGING_START
+    static const uint32_t kRangingWaitPolls = 150;    // 1.5 s max wait for fresh Watch AWDL frame
+    static const uint32_t kRangingMaxAgeMs = 15000;   // accept AWDL peer frame seen within 15 s
+    bool rangingAuthPending = false;
+    uint8_t rangingAuthDelay = 0;
+    uint8_t rangingAuthMac[6] = {};
+    bool rangingActive = false;
+    uint32_t rangingPolls = 0;
+    uint32_t rangingPeerCount = 0;
+    RangingPeerReq rangingPeers[kRangingMaxPeers] = {};
+    void serviceRanging();
+#endif
 #if !defined(MTK_ABI_SEQUOIA)
 public:
     IOReturn setWCL_LINK_STATE_UPDATE(apple80211_wcl_update_link_state *a1) override;   // IO80211InfraInterface slot 468

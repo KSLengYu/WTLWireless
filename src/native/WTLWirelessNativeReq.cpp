@@ -6,6 +6,9 @@
 // answered by the generated stubs at the end of this file (kIOReturnUnsupported, counted per slot).
 #include "WTLWirelessNativeIf.hpp"
 #include "WTLWirelessNative.hpp"
+#if MTK_HAS_AWDL
+#include "WTLWirelessAwdlIf.hpp"
+#endif
 #include "MtkNativeTrace.hpp"
 #include "MtkChanspec.h"
 #include <IOKit/IOLib.h>
@@ -881,6 +884,204 @@ void WTLWirelessNativeIf::serviceJoin() {
 IOReturn WTLWirelessNativeIf::setVIRTUAL_IF_CREATE(apple80211_virt_if_create_data *d) {
     nativeCall(ctl, 'S', 558);
     return ctl ? ctl->createAwdlInterface(d) : kIOReturnNotReady;
+}
+
+// 0xf1 RANGING_ENABLE (slot 570)
+IOReturn WTLWirelessNativeIf::setRANGING_ENABLE(apple80211_ranging_enable_request_t *a1) {
+    nativeCall(ctl, 'S', 570);
+    if (!ctl || !ctl->rangingAllowed()) return kIOReturnUnsupported;
+    if (!a1) return kIOReturnBadArgument;
+    uint32_t enable = load<uint32_t>(a1, 4);
+    ctl->setRangingSessionActive(enable != 0);
+    if (!enable && lock) {
+        IOLockLock(lock);
+        rangingActive = false;
+        rangingAuthPending = false;
+        IOLockUnlock(lock);
+    }
+    nativeTrace(ctl, "rng:en=%u", enable);
+    IOLog("WTLWirelessNative: ranging enable=%u\n", enable);
+    return kIOReturnSuccess;
+}
+
+// 0xf3 RANGING_AUTHENTICATE (slot 572): peer MAC at +0x22, completes asynchronously via 0x54 event
+IOReturn WTLWirelessNativeIf::setRANGING_AUTHENTICATE(apple80211_ranging_authenticate_request_t *a1) {
+    nativeCall(ctl, 'S', 572);
+    if (!ctl || !ctl->rangingAllowed()) return kIOReturnUnsupported;
+    if (!a1) return kIOReturnBadArgument;
+    const uint8_t *mac = (const uint8_t *)a1 + 0x22;
+    if (lock) {
+        IOLockLock(lock);
+        memcpy(rangingAuthMac, mac, 6);
+        rangingAuthDelay = 1;
+        rangingAuthPending = true;
+        IOLockUnlock(lock);
+    }
+    nativeTrace(ctl, "rng:auth %02x:%02x:%02x", mac[3], mac[4], mac[5]);
+    IOLog("WTLWirelessNative: ranging auth peer=%02x:%02x:%02x:%02x:%02x:%02x\n",
+          mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return kIOReturnSuccess;
+}
+
+// 0xf2 RANGING_START (slot 571): parses peers from +0x18 (stride 0x1c0) and completes asynchronously via 0x55 events
+IOReturn WTLWirelessNativeIf::setRANGING_START(apple80211_ranging_start_request_t *a1) {
+    nativeCall(ctl, 'S', 571);
+    if (!ctl || !ctl->rangingAllowed()) return kIOReturnUnsupported;
+    if (!a1) return kIOReturnBadArgument;
+    uint32_t start = load<uint32_t>(a1, 4);
+    if (start == 0) {
+        if (lock) {
+            IOLockLock(lock);
+            rangingActive = false;
+            IOLockUnlock(lock);
+        }
+        nativeTrace(ctl, "rng:stop");
+        IOLog("WTLWirelessNative: ranging stop\n");
+        return kIOReturnSuccess;
+    }
+    uint32_t numPeers = load<uint32_t>(a1, 0x14);
+    if (numPeers == 0) return kIOReturnBadArgument;
+    if (numPeers > kRangingMaxPeers) numPeers = kRangingMaxPeers;
+    if (lock) {
+        IOLockLock(lock);
+        for (uint32_t k = 0; k < numPeers; k++) {
+            const uint8_t *p = (const uint8_t *)a1 + 0x18 + (size_t)k * 0x1c0;
+            memcpy(rangingPeers[k].mac, p + 0x1a, 6);
+            rangingPeers[k].ch = p[0x20];
+            uint8_t cnt = p[0x6a];
+            if (cnt == 0) cnt = 4;
+            if (cnt > 8) cnt = 8;
+            rangingPeers[k].count = cnt;
+        }
+        rangingPeerCount = numPeers;
+        rangingPolls = 0;
+        rangingActive = true;
+        IOLockUnlock(lock);
+    }
+    nativeTrace(ctl, "rng:start n=%u ch=%u %02x:%02x:%02x",
+                numPeers, rangingPeers[0].ch, rangingPeers[0].mac[3], rangingPeers[0].mac[4], rangingPeers[0].mac[5]);
+    IOLog("WTLWirelessNative: ranging start peers=%u p0=%02x:%02x:%02x:%02x:%02x:%02x ch=%u n=%u\n",
+          numPeers, rangingPeers[0].mac[0], rangingPeers[0].mac[1], rangingPeers[0].mac[2],
+          rangingPeers[0].mac[3], rangingPeers[0].mac[4], rangingPeers[0].mac[5],
+          rangingPeers[0].ch, rangingPeers[0].count);
+    return kIOReturnSuccess;
+}
+
+void WTLWirelessNativeIf::serviceRanging() {
+    if (!lock || stopping) return;
+
+    bool sendAuth = false;
+    uint8_t authMac[6] = {};
+    bool active = false;
+    uint32_t polls = 0;
+    uint32_t peerCount = 0;
+    RangingPeerReq peers[kRangingMaxPeers] = {};
+
+    IOLockLock(lock);
+    if (rangingAuthPending) {
+        if (rangingAuthDelay > 0) {
+            rangingAuthDelay--;
+        } else {
+            memcpy(authMac, rangingAuthMac, 6);
+            rangingAuthPending = false;
+            sendAuth = true;
+        }
+    }
+    if (rangingActive) {
+        active = true;
+        polls = ++rangingPolls;
+        peerCount = rangingPeerCount;
+        if (peerCount > kRangingMaxPeers) peerCount = kRangingMaxPeers;
+        for (uint32_t k = 0; k < peerCount; k++) peers[k] = rangingPeers[k];
+    }
+    IOLockUnlock(lock);
+
+    if (sendAuth) {
+        uint8_t authBuf[0x14];
+        bzero(authBuf, sizeof(authBuf));
+        store<uint32_t>(authBuf, 0x00, 1u);
+        store<uint32_t>(authBuf, 0x04, 0u);
+        store<uint32_t>(authBuf, 0x08, 0u);
+        memcpy(authBuf + 0x0c, authMac, 6);
+        postEvent(0x54, authBuf, sizeof(authBuf));
+    }
+
+    if (!active || peerCount == 0 || polls < kRangingMinPolls) return;
+
+    WTLWirelessAwdlIf *awdl = ctl ? ctl->awdlInterface() : nullptr;
+    int32_t thresh = ctl ? ctl->rangingRssiThreshold() : -65;
+
+    bool fresh[kRangingMaxPeers] = {};
+    int8_t rssi[kRangingMaxPeers] = {};
+    uint8_t seenCh[kRangingMaxPeers] = {};
+    uint32_t ageMs[kRangingMaxPeers] = {};
+    bool allPass = true;
+    for (uint32_t k = 0; k < peerCount; k++) {
+        fresh[k] = awdl ? awdl->lookupPeerRssi(peers[k].mac, &rssi[k], &seenCh[k], &ageMs[k], kRangingMaxAgeMs) : false;
+        if (!fresh[k] || (int32_t)rssi[k] < thresh) allPass = false;
+    }
+
+    if (!allPass && polls < kRangingWaitPolls) return;
+
+    bool commit = false;
+    IOLockLock(lock);
+    if (rangingActive && rangingPolls == polls) {
+        rangingActive = false;
+        commit = true;
+    }
+    IOLockUnlock(lock);
+    if (!commit) return;
+
+    for (uint32_t k = 0; k < peerCount; k++) {
+        uint8_t peerBuf[0x1c0];
+        bzero(peerBuf, sizeof(peerBuf));
+        memcpy(peerBuf + 0x1a, peers[k].mac, 6);
+        uint8_t cnt = peers[k].count;
+        if (cnt == 0) cnt = 4;
+        if (cnt > 8) cnt = 8;
+        bool pass = fresh[k] && (int32_t)rssi[k] >= thresh;
+        if (pass) {
+            uint8_t ch = seenCh[k] ? seenCh[k] : (peers[k].ch ? peers[k].ch : 6);
+            int16_t rssiVal = (int16_t)rssi[k];
+            uint16_t snrVal = (uint16_t)(rssiVal > -95 ? (rssiVal + 95) : 10);
+            for (uint8_t m = 0; m < cnt; m++) {
+                uint8_t *e = peerBuf + 0x28 + (size_t)m * 0x30;
+                e[0x00] = ch;
+                store<int16_t>(e, 0x06, rssiVal);
+                store<uint16_t>(e, 0x08, snrVal);
+                store<uint16_t>(e, 0x14, 0u);
+                store<uint32_t>(e, 0x18, 20u + (uint32_t)m * 2u);
+            }
+            // IEEE-754 float bit patterns for distance in mm (no SSE floats in x86_64 kext)
+            uint32_t distMmBits = (rssiVal >= -45) ? 0x43960000u   // 300.0f mm (0.3 m)
+                                : (rssiVal >= -55) ? 0x43fa0000u   // 500.0f mm (0.5 m)
+                                : (rssiVal >= -65) ? 0x44480000u   // 800.0f mm (0.8 m)
+                                                   : 0x44960000u;  // 1200.0f mm (1.2 m)
+            store<uint16_t>(peerBuf, 0x1a8, 0x00f0u);
+            store<uint16_t>(peerBuf, 0x1aa, 0u);
+            store<uint32_t>(peerBuf, 0x1ac, distMmBits);
+            store<uint16_t>(peerBuf, 0x1b0, 10u);
+            peerBuf[0x1b2] = cnt;
+            peerBuf[0x1b3] = cnt;
+            nativeTrace(ctl, "rng:ok rssi=%d ch=%u age=%u", (int)rssiVal, ch, ageMs[k]);
+            IOLog("WTLWirelessNative: ranging OK peer=%02x:%02x:%02x:%02x:%02x:%02x rssi=%d ch=%u age=%ums thresh=%d n=%u\n",
+                  peers[k].mac[0], peers[k].mac[1], peers[k].mac[2],
+                  peers[k].mac[3], peers[k].mac[4], peers[k].mac[5],
+                  (int)rssiVal, ch, ageMs[k], (int)thresh, cnt);
+        } else {
+            store<uint16_t>(peerBuf, 0x1a8, 0x00f0u);
+            store<uint16_t>(peerBuf, 0x1aa, 1u);
+            peerBuf[0x1b2] = 0;
+            peerBuf[0x1b3] = cnt;
+            nativeTrace(ctl, "rng:deny f=%u rssi=%d age=%u", fresh[k] ? 1u : 0u, (int)rssi[k], ageMs[k]);
+            IOLog("WTLWirelessNative: ranging DENY peer=%02x:%02x:%02x:%02x:%02x:%02x fresh=%u rssi=%d age=%ums thresh=%d\n",
+                  peers[k].mac[0], peers[k].mac[1], peers[k].mac[2],
+                  peers[k].mac[3], peers[k].mac[4], peers[k].mac[5],
+                  fresh[k] ? 1u : 0u, (int)rssi[k], ageMs[k], (int)thresh);
+        }
+        postEvent(0x55, peerBuf, sizeof(peerBuf));
+    }
+    postEvent(0x55, nullptr, 0);
 }
 #endif
 
