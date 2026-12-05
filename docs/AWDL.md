@@ -11,6 +11,7 @@ When `mtkawdl=1` is **not** set (or on ABIs without AWDL headers such as `24H32`
 - Add `mtkawdl=1` to `boot-args` alongside `mtkfe=native mtknativeif=1` to expose AWDL capabilities (`awdl=1`) and allow `wifip2pd` / `IO80211AWDLPeerManager` to create `awdl0` (`role 6`).
 - Current `IO80211VirtualInterface` / `IO80211AWDLProtocol` headers cover macOS `25G332` (`abi/25G332/`). Builds targeting `24H32`, `25G241`, or `25G416` compile cleanly with `MTK_HAS_AWDL=0` and keep request-slot stubs.
 - Sidecar and Continuity Camera are untested.
+- **Bluetooth LE advertising prerequisite (`iOS -> Mac` discovery on macOS 26 Tahoe)**: `WTLWireless` (`mtkawdl=1`) provides the Wi-Fi / `awdl0` transport (which already enables `Mac -> iOS` AirDrop). For iPhone/iPad to discover the Mac over BLE (`iOS -> Mac` AirDrop) on MT7925 (`THIRD_PARTY_DONGLE`, chipset `0`), macOS 26 `bluetoothd` also requires [`BtLeDlFix.kext`](https://github.com/thanhnndev/mt7925-macos/tree/main/kexts/BtLeDlFix) (`v1.4.0+`, BSD-3-Clause-Clear) alongside `BlueToolFixup.kext` and `WTLLegionBtFix` (`LegionBtFix.kext`) so `bluetoothd` enables BT 5.0 Extended Advertising Sets instead of stalling in `Server.LE.Advertise: Stack is not ready`.
 
 ## Four-Layer Architecture
 

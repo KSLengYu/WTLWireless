@@ -11,6 +11,7 @@
 - 在原有 `boot-args`（`mtkfe=native mtknativeif=1`）基础上追加 **`mtkawdl=1`**，才会暴露 AWDL 能力并由 `wifip2pd` / `IO80211AWDLPeerManager` 按需创建 `awdl0`（`role 6`）。
 - 当前 `IO80211VirtualInterface` / `IO80211AWDLProtocol` 接口定义适配 `25G332`（[abi/25G332/](../abi/25G332)）；针对 `24H32`、`25G241`、`25G416` 构建时自动以 `MTK_HAS_AWDL=0` 编译，不影响原有功能。
 - Sidecar（随航）与 Continuity Camera（连续互通相机）尚未实测。
+- **macOS 26 Tahoe 下双向发现（`iOS -> Mac`）的蓝牙前置条件**：`WTLWireless`（`mtkawdl=1`）负责 Wi-Fi / `awdl0` 数据通道（已可完成 `Mac -> iOS` 发送）。若需让 iPhone / iPad 通过 BLE 发现本机（`iOS -> Mac` 隔空投送），除 `BlueToolFixup.kext` 与 `WTLLegionBtFix`（`LegionBtFix.kext`）外，还需加载 [`BtLeDlFix.kext`](https://github.com/thanhnndev/mt7925-macos/tree/main/kexts/BtLeDlFix)（`v1.4.0+`，BSD-3-Clause-Clear），以让 macOS 26 的 `bluetoothd` 为第三方蓝牙芯片（MT7925 / `THIRD_PARTY_DONGLE`）启用 BT 5.0 Extended Advertising Sets，避免广播栈卡在 `Server.LE.Advertise: Stack is not ready`。
 
 ## 核心四层架构
 
