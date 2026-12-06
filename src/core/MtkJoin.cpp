@@ -569,27 +569,37 @@ uint8_t *WTLWireless::assocIes(uint8_t *p, bool ht) {
     *p++ = 1; *p++ = 8; memcpy(p, tgtCh > 14 ? rates5 : rates2, 8); p += 8;
     if (tgtCh <= 14) { *p++ = 50; *p++ = 4; memcpy(p, ext2, 4); p += 4; }
     if (tgtRsn) p += mtk_rsn_ie_psk(p, tgtGroup);
-    if (!ht) return p;
-    *p++ = 45; *p++ = 26;                       // HT Capabilities
-    uint8_t *h = p;
-    bzero(h, 26);
-    put16(h, 0x0001 | 0x0002 | 0x000c | 0x0020 | 0x0040 | 0x0100);  // LDPC, 20/40, SM PS off, SGI20/40, RX STBC 1
-    h[2] = 0x03;                                // A-MPDU: 64 KB, no density restriction
-    h[3] = 0xff; h[4] = 0xff;                   // RX MCS 0-15
-    h[15] = 0x01;                               // TX MCS set defined
-    p += 26;
-    if (apVht) {
-        *p++ = 191; *p++ = 12;                  // VHT Capabilities
-        put32(p, 0x10 | 0x20 | 0x80 | 0x100 | (7u << 23));                // RXLDPC, SGI80, TX STBC, RX STBC 1, A-MPDU 1 MB
-        put16(p + 4, 0xfffa);                   // RX MCS 0-9, 2 streams
-        put16(p + 6, 0);
-        put16(p + 8, 0xfffa);                   // TX MCS 0-9, 2 streams
-        put16(p + 10, 0);
-        p += 12;
+    if (ht) {
+        *p++ = 45; *p++ = 26;                   // HT Capabilities
+        uint8_t *h = p;
+        bzero(h, 26);
+        put16(h, 0x0001 | 0x0002 | 0x000c | 0x0020 | 0x0040 | 0x0100);  // LDPC, 20/40, SM PS off, SGI20/40, RX STBC 1
+        h[2] = 0x03;                            // A-MPDU: 64 KB, no density restriction
+        h[3] = 0xff; h[4] = 0xff;               // RX MCS 0-15
+        h[15] = 0x01;                           // TX MCS set defined
+        p += 26;
+        if (apVht) {
+            *p++ = 191; *p++ = 12;              // VHT Capabilities
+            put32(p, 0x10 | 0x20 | 0x80 | 0x100 | (7u << 23));            // RXLDPC, SGI80, TX STBC, RX STBC 1, A-MPDU 1 MB
+            put16(p + 4, 0xfffa);               // RX MCS 0-9, 2 streams
+            put16(p + 6, 0);
+            put16(p + 8, 0xfffa);               // TX MCS 0-9, 2 streams
+            put16(p + 10, 0);
+            p += 12;
+        }
+        static const uint8_t wmm[9] = {0xdd, 0x07, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00};   // WMM information
+        memcpy(p, wmm, 9);
+        p += 9;
     }
-    static const uint8_t wmm[9] = {0xdd, 0x07, 0x00, 0x50, 0xf2, 0x02, 0x00, 0x01, 0x00};   // WMM information
-    memcpy(p, wmm, 9);
-    return p + 9;
+    if (tgtInstantHsCap) {
+        const uint8_t hsIe[13] = {
+            0xdd, 0x0b, 0x00, 0x17, 0xf2, 0x0b, 0x00, 0x01, 0x04,
+            tgtInstantHsCap, 0x00, 0x00, 0x00
+        };
+        memcpy(p, hsIe, sizeof(hsIe));
+        p += sizeof(hsIe);
+    }
+    return p;
 }
 
 // ---------------------------------------------------------------- join machine (tick)
@@ -642,6 +652,8 @@ bool WTLWireless::joinStart(int idx) {
     memcpy(tgtIe, b.ie, tgtIeLen);
     tgtRsn = b.sec == MTK_SEC_RSN;
     tgtGroup = b.group;
+    tgtInstantHsCap = wantInstantHsCap;
+    setNum("MtkW5InstantHsCap", tgtInstantHsCap);
     tgtRsnIeLen = 0;
     for (const uint8_t *ie = tgtIe, *end = tgtIe + tgtIeLen; ie + 2 <= end && ie + 2 + ie[1] <= end; ie += 2 + ie[1])
         if (ie[0] == 48 && (uint32_t)ie[1] + 2 <= sizeof(tgtRsnIe)) { tgtRsnIeLen = (uint16_t)(ie[1] + 2); memcpy(tgtRsnIe, ie, tgtRsnIeLen); break; }
@@ -997,6 +1009,23 @@ int WTLWireless::coreScan() {
     return 0;
 }
 
+int WTLWireless::coreScanSsid(const uint8_t *ssid, uint8_t len, uint8_t ch) {
+    if (fwDead || stopping || quiesced || !timer) return -2;
+    if (ssid && len > 0 && len <= 32) {
+        scanReqSsidLen = len;
+        memcpy(scanReqSsid, ssid, len);
+        scanReqCh = ch;
+        if (scanRunning && !scanRunningDirected && !scanCancelWanted)
+            scanCancelWanted = true;
+    } else {
+        scanReqSsidLen = 0;
+        scanReqCh = 0;
+    }
+    scanWanted = true;
+    userScanPending = true;
+    return 0;
+}
+
 int WTLWireless::coreJoin(const mtk_join_params *p) {
     if (!p || p->version != MTK_USER_API_VERSION || p->ssid_len < 1 || p->ssid_len > 32) return -1;
     if (p->key_type != MTK_KEY_NONE && p->key_type != MTK_KEY_PMK) return -1;
@@ -1032,6 +1061,7 @@ int WTLWireless::coreJoin(const mtk_join_params *p) {
 int WTLWireless::coreDisconnect() {
     wantActive = false;
     wantHasPmk = false;
+    wantInstantHsCap = 0;
     mtk_zero(wantPmk, sizeof(wantPmk));
     autoOpen = false;
     if (stopping || quiesced || fwDead) {
@@ -1229,7 +1259,7 @@ IOReturn WTLWireless::gatedUserCall(OSObject *owner, void *sel, void *in, void *
                 self->awdlDevDirty = true;
             } else if (kv[0] == 111) { self->awdlAutoLevel = kv[1] != 0; }
             else if (kv[0] == 112) { self->awdlDataRateMode = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); }
-            else if (kv[0] == 113) { self->awdlDataFixedRate = (uint8_t)(kv[1] <= 31 ? kv[1] : 0); }
+            else if (kv[0] == 113) { self->awdlDataFixedRate = (uint8_t)(kv[1] <= 59 ? kv[1] : 0); self->awdlRaFixedDirty = true; }
             else if (kv[0] == 114) { self->awdlDataOfdmMask = (uint16_t)kv[1]; markCap = true; }
             else if (kv[0] == 115) { self->awdlDataHtMcsMask = (uint16_t)kv[1]; markCap = true; }
             else if (kv[0] == 116) { self->awdlDataBw = (uint8_t)(kv[1] <= 2 ? kv[1] : 0); markCap = true; self->awdlDevDirty = true; }

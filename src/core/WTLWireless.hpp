@@ -188,6 +188,7 @@ private:
     int cmPickSaved(int *net);
     void cmResult(uint32_t result);
     int coreScan();
+    int coreScanSsid(const uint8_t *ssid, uint8_t len, uint8_t ch = 0);
     int coreJoin(const mtk_join_params *p);
     int coreDisconnect();
     int coreSetMac(const uint8_t m[6]);
@@ -406,6 +407,10 @@ private:
     bool scanCancelWanted = false, scanCancelSent = false;
     uint32_t scanCancelAt = 0, scanCancels = 0;
     uint8_t scanActiveSeq = 0;
+    uint8_t scanReqSsid[32] = {}, scanReqSsidLen = 0, scanReqCh = 0;
+    uint8_t scanActiveSsid[32] = {}, scanActiveSsidLen = 0, scanActiveCh = 0;
+    bool scanRunningDirected = false;
+    uint32_t scanDirectedCount = 0;
     uint8_t devBand = 0;                       // MTK_Q_BAND_IDX chips: band_idx of the DEV_INFO record (0 2.4 GHz, 1 5 and 6 GHz)
     bool userScanPending = false;              // a userspace scan: the auto-open fallback waits for its outcome
     uint32_t userScanDoneAt = 0, firstScanDoneAt = 0;
@@ -426,6 +431,7 @@ private:
     uint8_t tgtBssid[6] = {}, tgtCh = 0;
     bool tgtRsn = false;                       // WPA2-PSK target (else open)
     uint8_t tgtGroup = 4;                      // its group cipher suite type
+    uint8_t tgtInstantHsCap = 0;               // Apple Instant Hotspot Device IE cap byte (0 = omit)
     uint8_t tgtRsnIe[258];                     // its RSN element (beacon), for the message 3 check
     uint16_t tgtRsnIeLen = 0;
     int8_t tgtRssi = -127;
@@ -452,6 +458,7 @@ private:
     // connection manager: the wanted network (ops v2 / user client) or an allow-listed open one
     bool wantActive = false, wantHasPmk = false, autoOpen = false;
     uint8_t wantSsid[32] = {}, wantSsidLen = 0, wantBssid[6] = {}, wantPmk[32] = {};
+    uint8_t wantInstantHsCap = 0;
     char autoOpenSsids[4][33] = {};            // MtkAutoOpenSsids: exact SSIDs the fallback may join
     uint8_t nAutoOpenSsids = 0;
     struct AutoNet { uint8_t ssid[32]; uint8_t ssidLen; uint8_t pmk[32]; };

@@ -52,6 +52,7 @@ public:
     uint32_t getTxQueueDepth() override;
     uint32_t getRxQueueCapacity() override;
     IOSkywalkPacketQueue *getMultiCastQueue() override;
+    uint32_t getAssocState() override;
     uint16_t getTxHeadroom() override;
     IOSkywalkRxCompletionQueue *getRxCompQueue() override;
     IOSkywalkTxCompletionQueue *getTxCompQueue() override;

@@ -287,6 +287,7 @@ IO80211Controller *WTLWirelessNativeIf::getController() { return ctl; }
 uint32_t WTLWirelessNativeIf::getTxQueueDepth() { return kTxCapacity; }
 uint32_t WTLWirelessNativeIf::getRxQueueCapacity() { return kRxCapacity; }
 IOSkywalkPacketQueue *WTLWirelessNativeIf::getMultiCastQueue() { return nullptr; }   // optional in Apple's driver; not created
+uint32_t WTLWirelessNativeIf::getAssocState() { return linkUp() ? 1u : 0u; }         // IO80211Controller::getInfraChannel gates on this
 uint16_t WTLWirelessNativeIf::getTxHeadroom() { return headroom; }
 IOSkywalkRxCompletionQueue *WTLWirelessNativeIf::getRxCompQueue() { return rxComp; }
 IOSkywalkTxCompletionQueue *WTLWirelessNativeIf::getTxCompQueue() { return txComp; }

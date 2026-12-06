@@ -124,6 +124,11 @@ struct mtk_core_ops_v2 {
 #define MTK_CORE_FE_CLAIM    "mtk-core-fe-claim"
 // Notify core of an AWDL peer add (param2 != 0) or remove (param2 == 0) with 6-byte MAC in param1. Gate held.
 #define MTK_CORE_AWDL_PEER   "mtk-core-awdl-peer"
+// Start a scan with an optional directed SSID (param1 = const uint8_t *ssid, param2 = (void *)(uintptr_t)ssid_len,
+// param3 = (void *)(uintptr_t)channel where 0 = all domain channels). Gate held.
+#define MTK_CORE_SCAN_SSID   "mtk-core-scan-ssid"
+// Set optional Apple Instant Hotspot Device IE capability byte for the next join (param1 = (void *)(uintptr_t)cap, 0 = none). Gate held.
+#define MTK_CORE_ASSOC_HS_CAP "mtk-core-assoc-hs-cap"
 
 // MTK_FE_ETHERNET / MTK_FE_NATIVE are in MtkUserApi.h (mtk_status.front_end reports the same value).
 // set_mode flags: MTK_FE_KEEP_AUTOOPEN keeps the allow-listed open-network fallback while the native front end has no

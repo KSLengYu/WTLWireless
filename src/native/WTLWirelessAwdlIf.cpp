@@ -603,38 +603,78 @@ void WTLWirelessAwdlIf::drainRxActions() {
         IOLockUnlock(rxLock);
         if (!ready) break;
 
+        uint32_t dpOff = 0, dpLen = 0, extInPlaceOff = 0, extAppendOff = 0;
+        uint32_t outLen = rxScratch.len;
+        bool rangingAct = ctl && ctl->rangingAllowed() && ctl->rangingSessionActive();
+        bool patchRangeable = ctl && ctl->rangingAllowed() && (rangingAct || pickSocialChannel() == 6u);
+        bool patchDiscovery = rangingAct && rxScratch.ch == 6u;
+        if (patchRangeable && rxScratch.len >= 21u &&
+            rxScratch.body[0] == 0x7f && rxScratch.body[1] == 0x00 && rxScratch.body[2] == 0x17 &&
+            rxScratch.body[3] == 0xf2 && rxScratch.body[4] == 0x08) {
+            uint32_t o = 16u;
+            while (o + 3u <= rxScratch.len) {
+                uint8_t t = rxScratch.body[o];
+                uint16_t tl = load<uint16_t>(rxScratch.body, o + 1u);
+                if (o + 3u + tl > rxScratch.len) break;
+                if (t == 0x06 && tl >= 2u) {
+                    dpOff = o;
+                    dpLen = tl;
+                    if (patchDiscovery && tl >= 7u) {
+                        uint16_t flags = load<uint16_t>(rxScratch.body, o + 3u);
+                        uint32_t pos = 10u;
+                        if (flags & 0x0001u) pos += 8u;
+                        if (flags & 0x0002u) pos += 6u;
+                        if (flags & 0x0004u) pos += 6u;
+                        if (flags & 0x1000u) pos += 6u;
+                        if ((flags & 0x8000u) != 0) {
+                            if (pos + 2u <= 3u + tl) extInPlaceOff = o + pos;
+                        } else if (pos == 3u + tl && rxScratch.len + 2u <= 1500u) {
+                            extAppendOff = o + pos;
+                            outLen = rxScratch.len + 2u;
+                        }
+                    }
+                    break;
+                }
+                o += 3u + tl;
+            }
+        }
+
         mbuf_t m = nullptr;
         unsigned int chunks = 1;
-        if (mbuf_allocpacket(MBUF_DONTWAIT, rxScratch.len, &chunks, &m) != 0 || !m) {
+        if (mbuf_allocpacket(MBUF_DONTWAIT, outLen, &chunks, &m) != 0 || !m) {
             rxDropCount++;
             continue;
         }
         void *dst = mbuf_data(m);
-        if (!dst || mbuf_maxlen(m) < rxScratch.len) {
+        if (!dst || mbuf_maxlen(m) < outLen) {
             mbuf_freem(m);
             rxDropCount++;
             continue;
         }
-        memcpy(dst, rxScratch.body, rxScratch.len);
-        if (ctl && ctl->rangingAllowed() && (ctl->rangingSessionActive() || pickSocialChannel() == 6u) && rxScratch.len >= 21) {
-            uint8_t *b = (uint8_t *)dst;
-            if (b[0] == 0x7f && b[1] == 0x00 && b[2] == 0x17 && b[3] == 0xf2 && b[4] == 0x08) {
-                uint32_t o = 16;
-                while (o + 3u <= rxScratch.len) {
-                    uint8_t t = b[o];
-                    uint16_t tl = load<uint16_t>(b, o + 1);
-                    if (o + 3u + tl > rxScratch.len) break;
-                    if (t == 0x06 && tl >= 2) {
-                        // Set Data Path State TLV bit 14 (0x4000) while ranging is enabled so IO80211AWDLPeer marks rangeable=1
-                        b[o + 4] |= 0x40u;
-                        break;
-                    }
-                    o += 3u + tl;
-                }
+        uint8_t *b = (uint8_t *)dst;
+        if (extAppendOff != 0) {
+            memcpy(b, rxScratch.body, extAppendOff);
+            b[extAppendOff] = 0x02u;
+            b[extAppendOff + 1u] = 0x00u;
+            if (extAppendOff < rxScratch.len) {
+                memcpy(b + extAppendOff + 2u, rxScratch.body + extAppendOff, rxScratch.len - extAppendOff);
+            }
+            store<uint16_t>(b, dpOff + 1u, (uint16_t)(dpLen + 2u));
+            // Set bit 14 (rangeable=1) and bit 15 (hasExtFlags=1) in Data Path State TLV flags
+            b[dpOff + 4u] |= 0xc0u;
+        } else {
+            memcpy(b, rxScratch.body, rxScratch.len);
+            if (dpOff != 0) {
+                // Set Data Path State TLV bit 14 (0x4000) while ranging is enabled so IO80211AWDLPeer marks rangeable=1
+                b[dpOff + 4u] |= 0x40u;
+            }
+            if (extInPlaceOff != 0) {
+                // Set Data Path ExtFlags bit 1 (0x0002) while ch6 ranging is active so IO80211AWDLPeer keeps discovery=1
+                b[extInPlaceOff] |= 0x02u;
             }
         }
-        mbuf_setlen(m, rxScratch.len);
-        mbuf_pkthdr_setlen(m, rxScratch.len);
+        mbuf_setlen(m, outLen);
+        mbuf_pkthdr_setlen(m, outLen);
 
         uint8_t hdr[0x48];
         bzero(hdr, sizeof(hdr));

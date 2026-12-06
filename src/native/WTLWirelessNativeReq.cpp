@@ -380,9 +380,26 @@ void WTLWirelessNativeIf::postEvent(uint32_t code, void *data, unsigned long len
     if (ctl) ctl->postMessage(this, code, data, length, true);
 }
 
-IOReturn WTLWirelessNativeIf::gatedScan(OSObject *owner, void *rc, void *, void *, void *) {
+struct ScanReqArg { const uint8_t *ssid; uint8_t len; uint8_t ch; int rc; };
+
+IOReturn WTLWirelessNativeIf::gatedScan(OSObject *owner, void *arg, void *, void *, void *) {
     WTLWirelessNativeIf *self = OSDynamicCast(WTLWirelessNativeIf, owner);
-    *(int *)rc = (self && self->ops && self->core) ? self->ops->v2.scan(self->core) : -2;
+    ScanReqArg *a = (ScanReqArg *)arg;
+    if (!self || !self->ops || !self->core) {
+        if (a) a->rc = -2;
+        return kIOReturnSuccess;
+    }
+    if (a && a->len > 0 && self->ctl && self->ctl->getProvider()) {
+        IOReturn prc = self->ctl->getProvider()->callPlatformFunction(
+            MTK_CORE_SCAN_SSID, false, const_cast<uint8_t *>(a->ssid), (void *)(uintptr_t)a->len,
+            (void *)(uintptr_t)a->ch, nullptr);
+        if (prc == kIOReturnSuccess) {
+            a->rc = 0;
+            return kIOReturnSuccess;
+        }
+    }
+    int rc = self->ops->v2.scan(self->core);
+    if (a) a->rc = rc;
     return kIOReturnSuccess;
 }
 
@@ -396,17 +413,42 @@ IOReturn WTLWirelessNativeIf::gatedSnapBss(OSObject *owner, void *count, void *,
     return kIOReturnSuccess;
 }
 
-// apple80211ScanRequest (the part AppleBCMWLANCore's handler reads, unchanged since 24H32): +0x1c u32 ssid_len, +0x20 ssid[32].
-// The core scans every channel of its domain with a wildcard probe; a requested SSID only filters what is reported. A scan the
-// core refuses (one already running, or the radio busy with a join) still answers from the cache.
+// apple80211ScanRequest: +0x1c u32 ssid_len, +0x20 ssid[32] (legacy); on Tahoe (25G332 AppleBCMWLANCoreMac),
+// +0x54 u32 num_channels, +0x5c/+0x68/... u32 channel[i] (stride 0x0c), +0x1318 u32 num_ssids (<= 10), entries
+// at stride 0x38 starting at +0x1320 (u32 ssid_len) / +0x1324 (u8 ssid[32]).
+// Directed SSIDs are forwarded to the core for active directed probing (needed for hidden APs / Instant Hotspot).
 IOReturn WTLWirelessNativeIf::setWCL_SCAN_REQ(apple80211ScanRequest *d) {
     nativeCall(ctl, 'S', MTK_SLOT(603, 594));
     if (!d) return kIOReturnBadArgument;
     if (!bound || !ops || !core || !coreLoop) return kIOReturnNotReady;
     uint32_t ssidLen = load<uint32_t>(d, 0x1c);
     if (ssidLen > 32) return kIOReturnBadArgument;
-    int rc = -2;
-    if (coreLoop->runAction(gatedScan, this, &rc) != kIOReturnSuccess) rc = -2;
+    const uint8_t *probeSsid = (const uint8_t *)d + 0x20;
+    uint8_t probeSsidLen = (uint8_t)ssidLen;
+    uint8_t probeCh = 0;
+    uint32_t numSsids = 0;
+#if !defined(MTK_ABI_SEQUOIA)
+    numSsids = load<uint32_t>(d, 0x1318);
+    if (probeSsidLen == 0 && numSsids > 0) {
+        uint32_t nCheck = numSsids < 10u ? numSsids : 10u;
+        for (uint32_t i = 0; i < nCheck; i++) {
+            uint32_t eLen = load<uint32_t>(d, 0x1320 + i * 0x38u);
+            if (eLen > 0 && eLen <= 32u) {
+                probeSsid = (const uint8_t *)d + 0x1324 + i * 0x38u;
+                probeSsidLen = (uint8_t)eLen;
+                break;
+            }
+        }
+    }
+    uint32_t numCh = load<uint32_t>(d, 0x54);
+    if (probeSsidLen > 0 && numCh == 1u) {
+        uint32_t ch0 = load<uint32_t>(d, 0x5c);
+        if (ch0 >= 1u && ch0 <= 165u) probeCh = (uint8_t)ch0;
+    }
+#endif
+    ScanReqArg arg = { probeSsid, probeSsidLen, probeCh, -2 };
+    if (coreLoop->runAction(gatedScan, this, &arg) != kIOReturnSuccess) arg.rc = -2;
+    int rc = arg.rc;
     IOLockLock(lock);
     scanSsidLen = (uint8_t)ssidLen;
     memcpy(scanSsid, (const uint8_t *)d + 0x20, ssidLen);
@@ -416,6 +458,9 @@ IOReturn WTLWirelessNativeIf::setWCL_SCAN_REQ(apple80211ScanRequest *d) {
     scanPolls = 0;
     scansRequested++;
     IOLockUnlock(lock);
+    static uint32_t dirScanLogs = 0;
+    if (probeSsidLen > 0 && dirScanLogs++ < 16u)
+        IOLog("WTLWirelessNative: directed scan ssidLen=%u numSsids=%u ch=%u rc=%d\n", probeSsidLen, numSsids, probeCh, rc);
     if (scanTraced++ < 6) nativeTrace(ctl, "scan:request rc=%d ssidLen=%u", rc, ssidLen);
     return kIOReturnSuccess;
 }
@@ -498,8 +543,10 @@ const uint32_t kEventBeaconCounter = 0xaf;   // WCLNetManager::updateBeaconCount
 const uint32_t kEventLqmUpdate = 0x27, kLqmSize = 0x1dc;
 }
 
-IOReturn WTLWirelessNativeIf::gatedJoin(OSObject *owner, void *params, void *rc, void *, void *) {
+IOReturn WTLWirelessNativeIf::gatedJoin(OSObject *owner, void *params, void *rc, void *hsCapArg, void *) {
     WTLWirelessNativeIf *self = OSDynamicCast(WTLWirelessNativeIf, owner);
+    if (self && self->ctl && self->ctl->getProvider())
+        self->ctl->getProvider()->callPlatformFunction(MTK_CORE_ASSOC_HS_CAP, false, hsCapArg, nullptr, nullptr, nullptr);
     *(int *)rc = (self && self->ops && self->core) ? self->ops->v2.join(self->core, (const mtk_join_params *)params) : -2;
     return kIOReturnSuccess;
 }
@@ -548,7 +595,13 @@ IOReturn WTLWirelessNativeIf::setWCL_ASSOCIATE(apple80211AssocCandidates *d) {
     if (!bound || !ops || !core || !coreLoop) return kIOReturnNotReady;
     const uint8_t *b = (const uint8_t *)d;
     uint32_t ssidLen = load<uint32_t>(b, 0x1c), keyLen = load<uint32_t>(b, 0x44), cipher = load<uint32_t>(b, 0x48);
-    if (assocTraced++ < 8) nativeTrace(ctl, "assoc:request ssidLen=%u cipher=%u keyLen=%u", ssidLen, cipher, keyLen);
+    uint8_t hsCap = 0;
+#if !defined(MTK_ABI_SEQUOIA)
+    uint16_t hsFlags = load<uint16_t>(b, 0x1e0);
+    if (hsFlags & 0x6u)
+        hsCap = (uint8_t)((hsFlags & 0x2u) | ((hsFlags >> 2) & 0x1u));
+#endif
+    if (assocTraced++ < 8) nativeTrace(ctl, "assoc:request ssidLen=%u cipher=%u keyLen=%u hsCap=%u", ssidLen, cipher, keyLen, hsCap);
     if (ssidLen == 0 || ssidLen > 32) return kIOReturnBadArgument;
     mtk_join_params p;
     bzero(&p, sizeof(p));
@@ -572,7 +625,7 @@ IOReturn WTLWirelessNativeIf::setWCL_ASSOCIATE(apple80211AssocCandidates *d) {
                                      nCand, p.bssid[0], p.bssid[1], p.bssid[2], p.bssid[3], p.bssid[4], p.bssid[5],
                                      b[0x222], b[0x223], b[0x224], b[0x225], b[0x226], b[0x227], b[0x228], b[0x229], b[0x22a], b[0x22b], b[0x22c], b[0x22d]);
     int rc = -2;
-    if (coreLoop->runAction(gatedJoin, this, &p, &rc) != kIOReturnSuccess) rc = -2;
+    if (coreLoop->runAction(gatedJoin, this, &p, &rc, (void *)(uintptr_t)hsCap) != kIOReturnSuccess) rc = -2;
     bzero(&p, sizeof(p));
     if (rc != 0) { nativeTrace(ctl, "assoc:core join=%d", rc); return rc == -1 ? kIOReturnBadArgument : kIOReturnNotReady; }
     IOLockLock(lock);

@@ -310,9 +310,18 @@ int8_t WTLWireless::rxRssi(const uint8_t *p, uint32_t len, uint32_t rxd1) {
 // rxParseFrame approach, kept as a fallback) by scanning for FC 0x80/0x50 with TA == BSSID
 void WTLWireless::mtkParseFrame(const uint8_t *p, uint32_t len) {
     if (len < 32 + 24 + 2) return;
-    if (awdlRocActive || awdlScanRunning) awdlRocRxFrames++;
     uint32_t rxd1 = le32(p + 4), rxd2 = le32(p + 8);
     uint32_t off = rxFrameOffset(rxd1, rxd2);
+    if (awdlOn) {
+        bool hdrTrans = (rxd2 & (1u << 7)) != 0;
+        bool isDataOrCtrl = !hdrTrans && off + 24 <= len && ((p[off] & 0x0c) == 0x08 || (p[off] & 0x0c) == 0x04);
+        bool isBaAction = !hdrTrans && off + 28 <= len && (p[off] & 0xfc) == 0xd0 && p[off + 24] == 3;
+        if (hdrTrans || isDataOrCtrl || isBaAction) {
+            rxFrame(p, len);
+            return;
+        }
+    }
+    if (awdlRocActive || awdlScanRunning) awdlRocRxFrames++;
     if (off + 24 <= len && (p[off] & 0x0c) == 0) mgmtSub[(p[off] >> 4) & 0xf]++;
     if (off + 36 <= len && ((p[off] & 0xfc) == 0xd0 || (p[off] & 0xfc) == 0xe0)) {
         rxAwdlCheck(p, len, rxd1, p + off, len - off);
@@ -335,15 +344,22 @@ void WTLWireless::bssNoteFrame(const uint8_t *f, uint32_t flen, int8_t rssi) {
     char ssid[33] = {};
     uint8_t ssidLen = 0, ch = 0;
     while (ie + 2 <= end && ie + 2 + ie[1] <= end) {
-        if (ie[0] == 0 && ie[1] <= 32) { memcpy(ssid, ie + 2, ie[1]); ssidLen = ie[1]; ssid[ie[1]] = 0; }
+        if (ie[0] == 0 && ie[1] <= 32) {
+            memcpy(ssid, ie + 2, ie[1]);
+            ssidLen = ie[1];
+            ssid[ie[1]] = 0;
+            bool allZero = true;
+            for (uint8_t i = 0; i < ssidLen; i++) {
+                if (ssid[i] != 0) { allZero = false; break; }
+            }
+            if (allZero) { ssidLen = 0; ssid[0] = 0; }
+        }
         else if (ie[0] == 3 && ie[1] >= 1) ch = ie[2];
         else if (ie[0] == 61 && ie[1] >= 1 && !ch) ch = ie[2];
         ie += 2 + ie[1];
     }
     rxBeacons++;
     bssNote(f, flen, ssid, ssidLen, ch, rssi);
-    for (int i = 0; i < nBss; i++)
-        if (!memcmp(bss[i].bssid, f + 16, 6)) { bss[i].probe = (f[0] & 0xf0) == 0x50; break; }
 }
 
 // The primary 20 MHz channels of the domain the firmware scans (kCh2 + kCh5): what the native front end reports as
@@ -415,20 +431,25 @@ void WTLWireless::bssNote(const uint8_t *frame, uint32_t len, const char *ssid, 
         bss[idx].rssi = -127;
     }
     MtkBss &b = bss[idx];
-    memcpy(b.ssid, ssid, 33);
-    b.ssidLen = ssidLen;
+    bool isProbe = (frame[0] & 0xf0) == 0x50;
+    bool keepHiddenSsid = (ssidLen == 0 && b.ssidLen > 0 && b.ieLen > 0);
     if (ch) b.ch = ch;
     if (rssi != -127) b.rssi = rssi;
     b.bcnInt = le16(frame + 32);
     b.cap = le16(frame + 34);
-    uint32_t n = len - 36;
-    if (n > sizeof(b.ie)) n = sizeof(b.ie);
-    memcpy(b.ie, frame + 36, n);
-    b.ieLen = (uint16_t)n;
     b.lastSeen = ticks;
     b.seenGen = bssGen;
     b.seen++;
-    bssParseSec(b);
+    if (!keepHiddenSsid) {
+        memcpy(b.ssid, ssid, 33);
+        b.ssidLen = ssidLen;
+        uint32_t n = len - 36;
+        if (n > sizeof(b.ie)) n = sizeof(b.ie);
+        memcpy(b.ie, frame + 36, n);
+        b.ieLen = (uint16_t)n;
+        b.probe = isProbe;
+        bssParseSec(b);
+    }
     b.flags &= (uint8_t)~(MTK_BSS_JOINABLE | MTK_BSS_CURRENT);
     if (bssJoinable(b, false) || bssJoinable(b, true)) b.flags |= MTK_BSS_JOINABLE;
     if (joinState && !memcmp(b.bssid, tgtBssid, 6)) b.flags |= MTK_BSS_CURRENT;
@@ -662,6 +683,22 @@ int WTLWireless::domainStage() {
 // Results arrive as beacons / probe responses on the data ring (bssNote), the end as event SCAN_DONE.
 int WTLWireless::scanStart() {
     if (awdlRocActive) awdlAbortNow(true);
+    if (scanReqSsidLen > 0) {
+        scanActiveSsidLen = scanReqSsidLen;
+        memcpy(scanActiveSsid, scanReqSsid, scanActiveSsidLen);
+        scanReqSsidLen = 0;
+        scanActiveCh = scanReqCh;
+        scanReqCh = 0;
+    } else if (wantActive && wantSsidLen > 0 && joinState == 0) {
+        scanActiveSsidLen = wantSsidLen;
+        memcpy(scanActiveSsid, wantSsid, scanActiveSsidLen);
+        scanActiveCh = 0;
+    } else {
+        scanActiveSsidLen = 0;
+        scanActiveCh = 0;
+    }
+    scanRunningDirected = (scanActiveSsidLen > 0);
+    if (scanRunningDirected) setNum("MtkW4ScanDir", ++scanDirectedCount);
     static uint8_t sc[4 + 20 + 368 + 16 + 136 + 12];
     bzero(sc, sizeof(sc));
     uint8_t ch[48];
@@ -680,15 +717,35 @@ int WTLWireless::scanStart() {
     put16(w + 10, 120);                           // channel_dwell_time
     w += 20;
     put16(w, 10); put16(w + 2, 368);              // UNI_SCAN_SSID
-    w[4] = 1;                                     // wildcard
+    if (scanActiveSsidLen > 0) {
+        w[4] = (1u << 2);                             // BIT(2): specified SSID + wildcard SSID
+        w[5] = 1;                                     // ssids_num = 1
+        put32(w + 8, scanActiveSsidLen);              // ssids[0].ssid_len (le32)
+        memcpy(w + 12, scanActiveSsid, scanActiveSsidLen); // ssids[0].ssid[32]
+    } else {
+        w[4] = 1;                                     // BIT(0): wildcard SSID
+    }
     w += 368;
     put16(w, 11); put16(w + 2, 16);               // UNI_SCAN_BSSID
     memset(w + 4, 0xff, 6);
     w += 16;
     put16(w, 12); put16(w + 2, 136);              // UNI_SCAN_CHANNEL
     w[4] = 4;                                     // specified channels
-    w[5] = (uint8_t)n;
-    for (uint32_t k = 0; k < n; k++) { w[8 + 2 * k] = k < n2 ? 1 : 2; w[9 + 2 * k] = ch[k]; }
+    bool singleChValid = false;
+    if (scanActiveCh > 0) {
+        for (uint32_t k = 0; k < n; k++) {
+            if (ch[k] == scanActiveCh) { singleChValid = true; break; }
+        }
+    }
+    if (singleChValid) {
+        w[5] = 1;
+        w[8] = (scanActiveCh <= 14) ? 1 : 2;
+        w[9] = scanActiveCh;
+    } else {
+        scanActiveCh = 0;
+        w[5] = (uint8_t)n;
+        for (uint32_t k = 0; k < n; k++) { w[8 + 2 * k] = k < n2 ? 1 : 2; w[9 + 2 * k] = ch[k]; }
+    }
     w += 136;
     put16(w, 14); put16(w + 2, 12);               // UNI_SCAN_MISC
     scanDone = false;
@@ -698,6 +755,9 @@ int WTLWireless::scanStart() {
     int rc = uniCmd(UNI_SCAN_REQ, sc, sizeof(sc), false, nullptr, 0, nullptr);
     setNum("MtkW4ScanReq", (uint32_t)rc);
     if (rc) {
+        scanRunningDirected = false;
+        scanActiveSsidLen = 0;
+        scanActiveCh = 0;
         scanFails++;
         if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }   // the fallback must not wait forever
         return rc;
@@ -740,11 +800,16 @@ void WTLWireless::scanService() {
         if (scanDone && !scanDoneAt) scanDoneAt = ticks;
         bool cancelFinish = scanCancelWanted && scanCancelSent &&
                             (scanDone || (uint32_t)(ticks - scanCancelAt) >= 200u);
+        uint32_t settleTicks = scanActiveCh ? 150u : SCAN_SETTLE_TICKS;
         bool finish = cancelFinish ||
-                      (scanDoneAt && ticks - scanDoneAt >= SCAN_SETTLE_TICKS) ||
+                      (scanDoneAt && ticks - scanDoneAt >= settleTicks) ||
                       ticks - scanStartedAt >= SCAN_TIMEOUT_TICKS;
         if (!finish) return;
+        bool deferDoneForDirected = (scanWanted && scanReqSsidLen > 0 && !scanRunningDirected);
         scanRunning = false;
+        scanRunningDirected = false;
+        scanActiveSsidLen = 0;
+        scanActiveCh = 0;
         scanCancelWanted = false;
         scanCancelSent = false;
         scanCancelAt = 0;
@@ -754,14 +819,16 @@ void WTLWireless::scanService() {
         if (!scanDoneAt && !cancelFinish) scanFails++;
         setNum("MtkW4ScanDone", scanDoneAt ? scanDoneAt - scanStartedAt : 0xffffffff);
         publishScan();
-        if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
-        if (feScanDone && fe.ctx) feScanDone(fe.ctx, (scanDoneAt || cancelFinish) ? 0 : -1, (uint32_t)nBss);
+        if (!deferDoneForDirected) {
+            if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
+            if (feScanDone && fe.ctx) feScanDone(fe.ctx, (scanDoneAt || cancelFinish) ? 0 : -1, (uint32_t)nBss);
+        }
         if (cancelFinish && awdlOn && awdlSocialCh == 6u) awdlNextDwellAt = ticks;
         cmKick = true;
         return;
     }
     if (scanWanted && !fwDead && !awdlScanRunning && (joinState == 0 || joinState == 5)) {
-        if (awdlShouldDeferScan()) {
+        if (scanReqSsidLen == 0 && awdlShouldDeferScan()) {
             // Answer OS/user scan from cache while AWDL is active so ScanManagerFamily doesn't stall 20s in Scan+Data.
             if (userScanPending && scanEverDone && nBss > 0) {
                 scanWanted = false;
