@@ -828,10 +828,16 @@ void WTLWireless::scanService() {
         return;
     }
     if (scanWanted && !fwDead && !awdlScanRunning && (joinState == 0 || joinState == 5)) {
-        if (scanReqSsidLen == 0 && awdlShouldDeferScan()) {
+        bool awdlStreaming = awdlLlwRecent(4000u) ||
+                             (awdlUnicastActiveUntil != 0 && (int32_t)(awdlUnicastActiveUntil - ticks) > 0) ||
+                             (awdlRtgUntil != 0 && (int32_t)(awdlRtgUntil - ticks) > 0);
+        bool deferDirectedMenuScan = linkUp && joinState == 5 && scanReqCh == 0 && awdlStreaming;
+        if ((scanReqSsidLen == 0 || deferDirectedMenuScan) && awdlShouldDeferScan()) {
             // Answer OS/user scan from cache while AWDL is active so ScanManagerFamily doesn't stall 20s in Scan+Data.
             if (userScanPending && scanEverDone && nBss > 0) {
                 scanWanted = false;
+                scanReqSsidLen = 0;
+                scanReqCh = 0;
                 scanDeferAt = 0;
                 userScanPending = false;
                 userScanDoneAt = ticks;
