@@ -606,7 +606,7 @@ void WTLWirelessAwdlIf::drainRxActions() {
         uint32_t dpOff = 0, dpLen = 0, extInPlaceOff = 0, extAppendOff = 0;
         uint32_t outLen = rxScratch.len;
         bool rangingAct = ctl && ctl->rangingAllowed() && ctl->rangingSessionActive();
-        bool patchRangeable = ctl && ctl->rangingAllowed() && (rangingAct || pickSocialChannel() == 6u);
+        bool patchRangeable = ctl && ctl->rangingAllowed();
         bool patchDiscovery = rangingAct && rxScratch.ch == 6u;
         if (patchRangeable && rxScratch.len >= 21u &&
             rxScratch.body[0] == 0x7f && rxScratch.body[1] == 0x00 && rxScratch.body[2] == 0x17 &&
