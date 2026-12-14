@@ -2788,6 +2788,7 @@ bool WTLWireless::txAwdlDataFrame(const uint8_t *ethFrame, uint32_t len, bool sn
     uint8_t curTxCh = (awdlRocActive || awdlScanRunning) ? awdlRocCh : (linkUp && tgtCh ? tgtCh : awdlSocialCh);
     fillAwdlTxsSlotMeta(txData.head, mc, pIdx, curTxCh);
     uint8_t txBw = (!ctrl && !mc && rate && awdlDataBw <= 2) ? awdlDataBw : 0;
+    if (snap && curTxCh == 149u) txBw = 0; // keep ch 149 LLW on 20MHz so adjacent ch 153 interference stays out; AirDrop (!snap) keeps awdlDataBw
     if (snap && !awdlLlwTxWireHex[0]) {
         int k = snprintf(awdlLlwTxWireHex, sizeof(awdlLlwTxWireHex),
                          "w%u q%x r%u qos%u c%u ch%u fl%u:",
@@ -3155,7 +3156,12 @@ bool WTLWireless::awdlShouldHoldForPeerCh(uint8_t targetCh, const uint8_t peer[6
     uint8_t pSlot = 0;
     uint32_t pInto = 0, pRem = 0, pWaitUs = 0, pSpanUs = 0;
     if (!awdlPeerSlotAt(pIdx, g2Us, pSlot, pInto, pRem)) return false;
-    if (targetCh == 149u && (!awdlPeerNextCh149(pIdx, g2Us, pWaitUs, pSpanUs) || pWaitUs > 550000u)) return false;
+    if (targetCh == 149u && (!awdlPeerNextCh149(pIdx, g2Us, pWaitUs, pSpanUs) || pWaitUs > 550000u)) {
+        if (awdlFollowPeerCh && qAge <= 250u && awdlPeers[pIdx].schedCh[pSlot] > 14u &&
+            awdlPeers[pIdx].schedCh[pSlot] != 149u)
+            return true;
+        return false;
+    }
     bool curMatch = awdlPeers[pIdx].schedCh[pSlot] == targetCh;
     bool prevMatch = awdlPeers[pIdx].schedCh[(pSlot + 15u) & 15u] == targetCh;
     bool nextMatch = awdlPeers[pIdx].schedCh[(pSlot + 1u) & 15u] == targetCh;
@@ -3441,6 +3447,40 @@ void WTLWireless::awdlService() {
     }
     bool infraBusy = lastInfraTrafficAt != 0 && (uint32_t)(ticks - lastInfraTrafficAt) < 150u;
     bool llwStreamingNow = awdlLlwRecent(1500u);
+    if (ucPeer >= 0 && (llwStreamingNow || rtgActive) && !awdlPeers[ucPeer].txLlwSeen) {
+        int llwPeer = -1;
+        uint32_t bestRx = 0;
+        for (int i = 0; i < kAwdlMaxPeers; i++) {
+            const AwdlPeer &ap = awdlPeers[i];
+            if (!ap.used || !ap.active || !ap.txLlwSeen || !ap.schedPres || !ap.schedG2Valid) continue;
+            if ((uint32_t)(ticks - ap.schedRxTick) > 2500u) continue;
+            uint32_t tMark = ap.lastRxDataTick ? ap.lastRxDataTick : ap.lastSeen;
+            if ((uint32_t)(ticks - tMark) > 2500u) continue;
+            if (llwPeer < 0 || (int32_t)(tMark - bestRx) > 0) {
+                llwPeer = i;
+                bestRx = tMark;
+            }
+        }
+        if (llwPeer >= 0) ucPeer = llwPeer;
+    }
+    if (!hasData && unicastActive && !llwStreamingNow && !rtgActive) {
+        int dataPeer = -1;
+        uint32_t bestRx = 0;
+        for (int i = 0; i < kAwdlMaxPeers; i++) {
+            const AwdlPeer &ap = awdlPeers[i];
+            if (!ap.used || !ap.active || !ap.schedPres || !ap.schedG2Valid) continue;
+            if ((uint32_t)(ticks - ap.schedRxTick) > 2500u) continue;
+            bool activeDataPeer = (ap.lastRxDataTick != 0 && (uint32_t)(ticks - ap.lastRxDataTick) <= 2500u) ||
+                                  (ap.txDataSeen && (uint32_t)(ticks - ap.lastSeen) <= 2500u);
+            if (!activeDataPeer) continue;
+            uint32_t tMark = ap.lastRxDataTick ? ap.lastRxDataTick : ap.lastSeen;
+            if (dataPeer < 0 || (int32_t)(tMark - bestRx) > 0) {
+                dataPeer = i;
+                bestRx = tMark;
+            }
+        }
+        if (dataPeer >= 0) ucPeer = dataPeer;
+    }
     uint32_t homeHoldLimit = (llwStreamingNow || unicastActive || rtgActive)
                                  ? (txStalled ? 150u : (infraBusy ? 260u : 900u))
                                  : 0u;
@@ -3487,11 +3527,15 @@ void WTLWireless::awdlService() {
                 uint8_t pCh = awdlPeers[ucPeer].schedCh[sl];
                 uint8_t pNext = awdlPeers[ucPeer].schedCh[(sl + 1u) & 15u];
                 bool activeFlow = (llwStreaming || unicastActive || rtgActive || hasData);
+                bool restrictStreamCh = (llwStreaming || rtgActive) &&
+                                        (awdlPeerHasCh(ucPeer, 149u) || awdlPeerHasCh(ucPeer, tgtCh));
                 bool preSwitch = activeFlow && pCh == awdlRocCh && pNext != awdlRocCh &&
-                                 pNext > 14u && pNext != tgtCh && remUs <= 2500u;
+                                 pNext > 14u && pNext != tgtCh && (!restrictStreamCh || pNext == 149u) && remUs <= 2500u;
                 bool wantPeerSwitch = preSwitch ||
                                       (pCh != awdlRocCh && pNext != awdlRocCh &&
-                                       (pCh == tgtCh || (activeFlow && pCh > 14u && pCh == pNext && remUs >= 12000u) || offHome149)) ||
+                                       (pCh == tgtCh ||
+                                        (activeFlow && !restrictStreamCh && pCh > 14u && pCh == pNext && remUs >= 12000u) ||
+                                        offHome149)) ||
                                       (!offHome149 && (llwStreaming || unicastActive || rtgActive) && pCh == 149u && remUs >= 20000u);
                 if (wantPeerSwitch) {
                     peerOnOtherCh = true;
@@ -3621,7 +3665,8 @@ void WTLWireless::awdlService() {
                                                      ? ((!dataActive && (awdlDwellPhase & 15) == 15) ? 6 : socCh)
                                                      : ((!dataActive && !unicastActive && !hasData && (awdlDwellPhase & 3) == 3) ? 6 : socCh)));
     if (!awdlTuneCh && !rtgOnInfra && (dataActive || unicastActive || hasData) && socCh > 14 && wantCh <= 14) wantCh = socCh;
-    if (awdlFollowPeerCh && !awdlTuneCh && socCh != 6u && (!rtgOnInfra || llwStreamingNow || rtgActive) &&
+    if (awdlFollowPeerCh && !awdlTuneCh && socCh != 6u &&
+        (!rtgOnInfra || llwStreamingNow || rtgActive || unicastActive) &&
         linkUp && tgtCh > 14 && awdlG2OffsetValid && ucPeer >= 0) {
         uint32_t g2Now = awdlG2NowUs();
         uint8_t sl = 0; uint32_t inUs = 0, remUs = 0;
@@ -3632,16 +3677,18 @@ void WTLWireless::awdlService() {
             uint32_t since149 = awdlLast149RocTick ? (uint32_t)(ticks - awdlLast149RocTick) : 1000u;
             bool followUcCh = rtgActive || hasData || unicastActive || llwStreamingNow ||
                               (awdlDataActiveUntil != 0 && (int32_t)(awdlDataActiveUntil - ticks) > 0);
+            bool streamHomeOr149 = (llwStreamingNow || rtgActive) &&
+                                   (awdlPeerHasCh(ucPeer, 149u) || awdlPeerHasCh(ucPeer, tgtCh));
             if (pCh == tgtCh && (pNext == tgtCh || remUs >= 4000u)) {
                 wantCh = tgtCh;
             } else if (pCh == 149u && (pNext == 149u || remUs >= 5500u)) {
                 wantCh = 149u;
-            } else if (followUcCh && pCh > 14u && pCh != tgtCh && pCh != 149u &&
+            } else if (followUcCh && !streamHomeOr149 && pCh > 14u && pCh != tgtCh && pCh != 149u &&
                        (pNext == pCh || remUs > 6000u)) {
                 wantCh = pCh;
             } else if (pNext == 149u && remUs <= 6000u && pCh != tgtCh) {
                 wantCh = 149u;
-            } else if (followUcCh && pNext > 14u && pNext != tgtCh && pNext != 149u && remUs <= 6000u) {
+            } else if (followUcCh && !streamHomeOr149 && pNext > 14u && pNext != tgtCh && pNext != 149u && remUs <= 6000u) {
                 wantCh = pNext;
             } else if (pNext == tgtCh && remUs <= 10000u) {
                 wantCh = tgtCh;
@@ -3653,15 +3700,17 @@ void WTLWireless::awdlService() {
                 uint8_t soonestCh = 0;
                 for (uint8_t step = 1; step < 16u; step++) {
                     uint8_t c = ap.schedCh[(sl + step) & 15u];
-                    if (c > 14u) { soonestCh = c; break; }
+                    if (c > 14u && (!streamHomeOr149 || c == tgtCh || c == 149u)) { soonestCh = c; break; }
                 }
                 if (hasHome && (!has149 || llwStreaming || (tgtCh != 149u && since149 < 450u) ||
                                 (wHome < w149 && wHome <= 24000u && (hasData || since149 < 220u))))
                     wantCh = tgtCh;
-                else if (followUcCh && soonestCh && soonestCh != tgtCh && (hasData || awdlTxHead != awdlTxTail))
+                else if (followUcCh && !streamHomeOr149 && soonestCh && soonestCh != tgtCh && (hasData || awdlTxHead != awdlTxTail))
                     wantCh = soonestCh;
                 else if (has149)
                     wantCh = 149u;
+                else if (hasHome)
+                    wantCh = tgtCh;
             }
         }
     } else if (!linkUp && awdlFollowPeerCh && !awdlTuneCh && socCh != 6u && awdlG2OffsetValid && ucPeer >= 0) {
@@ -3672,7 +3721,10 @@ void WTLWireless::awdlService() {
             const AwdlPeer &ap = awdlPeers[ucPeer];
             uint8_t pCh = ap.schedCh[sl];
             uint8_t pNext = ap.schedCh[(sl + 1u) & 15u];
-            if (pCh > 14u && (pNext == pCh || remUs >= 5500u)) {
+            bool stream149Only = (llwStreamingNow || rtgActive) && awdlPeerHasCh(ucPeer, 149u);
+            if (stream149Only) {
+                wantCh = 149u;
+            } else if (pCh > 14u && (pNext == pCh || remUs >= 5500u)) {
                 wantCh = pCh;
             } else if (pNext > 14u && remUs <= 6000u) {
                 wantCh = pNext;
