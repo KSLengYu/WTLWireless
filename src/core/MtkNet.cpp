@@ -2046,6 +2046,9 @@ int WTLWireless::opAwdlTxAction(void *core, const uint8_t *frame, uint32_t len, 
     if ((len >= 40 && frame[24] == 0x7f && frame[30] == 0x03) || !(frame[4] & 1)) {
         self->awdlDataActiveUntil = self->ticks + 2000u;
         if (!self->awdlDataActiveUntil) self->awdlDataActiveUntil = 1u;
+        if (self->linkUp && self->joinState == 5 && self->scanRunning && self->scanActiveCh == 0 &&
+            !self->scanCancelWanted)
+            self->scanCancelWanted = true;
         if (!(frame[4] & 1)) {
             self->noteAwdlPeer(frame + 4, true);
             if (!isBa) {
@@ -2115,6 +2118,8 @@ int WTLWireless::enqueueAwdlTxData(const uint8_t *ethFrame, uint32_t len, bool s
     // Boost ROC dwell on all AWDL data TX (including mDNS/NDP discovery) for fast AirDrop connect.
     awdlDataActiveUntil = ticks + 2000u;
     if (!awdlDataActiveUntil) awdlDataActiveUntil = 1u;
+    if (linkUp && joinState == 5 && scanRunning && scanActiveCh == 0 && !scanCancelWanted)
+        scanCancelWanted = true;
     uint16_t qDepth = (uint16_t)((awdlDataTxHead - awdlDataTxTail) & (kAwdlDataTxQ - 1));
     bool canDrainHome = (linkUp && tgtCh > 14 && !awdlRocActive && txInFlight < 96u);
     bool canDrainUnassoc = (!linkUp && awdlRocActive && awdlRocGrantSeen && !awdlRocAborting && awdlRocCh > 14 && txInFlight < 64u);
@@ -3787,7 +3792,9 @@ void WTLWireless::awdlService() {
         }
     }
     bool hasTx = (awdlTxHead != awdlTxTail) || hasData;
-    if (!hasTx) awdlSyncConsecAlign = 0;
+    bool offHome149 = (wantCh == 149u && linkUp && tgtCh > 14u && tgtCh != 149u);
+    bool passiveSync149 = offHome149 && !hasTx && ucPeer < 0;
+    if (!hasTx && !passiveSync149) awdlSyncConsecAlign = 0;
     bool holdAligned = awdlSyncAlignUntil != 0 && (int32_t)(ticks - awdlSyncAlignUntil) < 0;
     bool urgentReady = hasUrgentAf && (!holdAligned || (int32_t)(awdlSyncAlignUntil - ticks) > 80);
     bool waitHold = holdAligned && (!hasData || awdlSyncAlignForData) && !urgentReady;
@@ -3799,7 +3806,7 @@ void WTLWireless::awdlService() {
                                                                   : ((!linkUp && wantCh <= 14u) ? awdlTuneDwell : activeDwell);
         if (rtgOnInfra && wantCh == 149u) rocDwell = 100;
         if (wantCh > 14u && (wantCh == 149u || (awdlFollowPeerCh && ucPeer >= 0)) &&
-            (hasTx || ucPeer >= 0) && awdlG2OffsetValid) {
+            (hasTx || ucPeer >= 0 || passiveSync149) && awdlG2OffsetValid) {
             bool hasMcastData = false;
             uint32_t minWaitUs = 0xffffffffu, matchSpanUs = 0;
             uint32_t g2Now = awdlG2NowUs();
@@ -3844,7 +3851,7 @@ void WTLWireless::awdlService() {
                         matchSpanUs = sUs;
                     }
                 }
-                if (wantCh == 149u && needBcastSync && !foundSync)
+                if (wantCh == 149u && (needBcastSync || passiveSync149) && !foundSync)
                     foundSync = awdlBestSyncCh149(g2Now, minWaitUs, matchSpanUs);
             }
             const uint32_t leadUs = (linkUp && portOpen) ? 10000u : 6000u;
@@ -3869,6 +3876,11 @@ void WTLWireless::awdlService() {
                     bool llwStreaming = awdlLlwRecent(1000u);
                     uint32_t minSpan = (llwStreaming && wantCh == 149u && tgtCh > 14u && tgtCh != 149u) ? 14u : 22u;
                     if (spanMs < minSpan) spanMs = minSpan;
+                    rocDwell = spanMs;
+                } else if (passiveSync149) {
+                    uint32_t waitPart = (minWaitUs <= (leadUs + 2000u)) ? minWaitUs : 0u;
+                    uint32_t spanMs = (waitPart + matchSpanUs) / 1000u + 16u;
+                    if (spanMs < 36u) spanMs = 36u;
                     rocDwell = spanMs;
                 } else if (matchSpanUs >= 48000u) {
                     uint32_t spanMs = matchSpanUs / 1000u;
@@ -3896,7 +3908,6 @@ void WTLWireless::awdlService() {
         }
         bool keptPm = awdlKeepPmForSwitch;
         awdlKeepPmForSwitch = false;
-        bool offHome149 = (wantCh == 149u && linkUp && tgtCh > 14u && tgtCh != 149u);
         uint32_t cap149 = foundSync ? 74u : 32u;
         if (offHome149 && rocDwell > cap149) rocDwell = cap149;
         awdlAcqRc = awdlRoc(true, wantCh, rocDwell + (offHome149 ? (foundSync ? 16u : 40u) : (rocDwell >= 360u ? 48u : 120u)));
@@ -3925,6 +3936,7 @@ void WTLWireless::awdlService() {
                 awdlLastHomeTick = ticks;
             }
             awdlNextDwellAt = ticks + activeCd;
+            awdlSyncConsecAlign = 0;
         }
     }
 }
