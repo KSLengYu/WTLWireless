@@ -3080,7 +3080,8 @@ bool WTLWireless::awdlPeerNextCh(int pIdx, uint32_t g2Us, uint8_t targetCh, uint
     return false;
 }
 
-bool WTLWireless::awdlBestSyncCh149(uint32_t g2Us, uint32_t &waitUsOut, uint32_t &spanUsOut, uint32_t *intoUsOut) const {
+bool WTLWireless::awdlBestSyncCh149(uint32_t g2Us, uint32_t &waitUsOut, uint32_t &spanUsOut, uint32_t *intoUsOut,
+                                    uint32_t maxPeakWaitUs) const {
     bool hasActive = false, hasStrong = false;
     for (int i = 0; i < kAwdlMaxPeers; i++) {
         const AwdlPeer &ap = awdlPeers[i];
@@ -3093,13 +3094,15 @@ bool WTLWireless::awdlBestSyncCh149(uint32_t g2Us, uint32_t &waitUsOut, uint32_t
     auto peerEligible = [&](const AwdlPeer &ap) {
         if (!ap.used || !ap.active || ap.rssi < minRssi) return false;
         if ((uint32_t)(ticks - ap.schedRxTick) > 15000u) return false;
-        if (hasActive && (ap.lastRxCh149Tick == 0 || (uint32_t)(ticks - ap.lastRxCh149Tick) > 8000u)) return false;
+        bool recent149 = ap.lastRxCh149Tick != 0 && (uint32_t)(ticks - ap.lastRxCh149Tick) <= 8000u;
+        if (hasActive && !recent149 && ap.rssi < -66) return false;
         return true;
     };
-    uint32_t nowHits = 0, nowSpan = 0, nowInto = 0xffffffffu;
+    uint32_t eligibleCount = 0, nowHits = 0, nowSpan = 0, nowInto = 0xffffffffu;
     for (int i = 0; i < kAwdlMaxPeers; i++) {
         const AwdlPeer &ap = awdlPeers[i];
         if (!peerEligible(ap)) continue;
+        if (awdlPeerHasCh(i, 149u)) eligibleCount++;
         uint8_t sSelf = 0;
         uint32_t iSelf = 0, rSelf = 0;
         if (!awdlPeerSlotAt(i, g2Us, sSelf, iSelf, rSelf)) continue;
@@ -3110,8 +3113,8 @@ bool WTLWireless::awdlBestSyncCh149(uint32_t g2Us, uint32_t &waitUsOut, uint32_t
     }
     if (!nowHits) nowInto = 0;
     uint32_t bestHits = nowHits, bestWait = nowHits ? 0u : 0xffffffffu, bestSpan = nowSpan, bestInto = nowInto;
-    if (nowHits == 0) {
-        uint32_t maxDeferUs = 550000u;
+    if (nowHits == 0 || (maxPeakWaitUs > 0u && nowHits < eligibleCount)) {
+        uint32_t maxDeferUs = (nowHits == 0) ? 550000u : maxPeakWaitUs;
         for (int i = 0; i < kAwdlMaxPeers; i++) {
             const AwdlPeer &ap = awdlPeers[i];
             if (!peerEligible(ap)) continue;
@@ -3193,7 +3196,8 @@ bool WTLWireless::awdlShouldHoldBcast149(uint32_t g2Us, uint32_t qAge, uint32_t 
     if (!checked) {
         checked = true;
         uint32_t waitUs = 0, spanUs = 0, intoUs = 0;
-        shouldHold = awdlBestSyncCh149(g2Us, waitUs, spanUs, &intoUs) &&
+        uint32_t peakWaitUs = (maxHoldMs >= 30u) ? 30000u : (maxHoldMs * 1000u);
+        shouldHold = awdlBestSyncCh149(g2Us, waitUs, spanUs, &intoUs, peakWaitUs) &&
                      ((waitUs > 0 && waitUs <= maxHoldMs * 1000u) || (waitUs == 0 && intoUs < 1500u));
     }
     return shouldHold;
@@ -3223,7 +3227,9 @@ void WTLWireless::awdlDrainData() {
         bool checkPeerFollow = awdlFollowPeerCh && !mc && curCh > 14 && curCh != 149;
         if (!offCh && (curCh == 149 || checkPeerFollow)) {
             uint32_t qAge = (uint32_t)(ticks - item.queuedAt);
-            gated = mc ? awdlShouldHoldBcast149(g2Now, qAge, 65u, mcChecked, mcSyncedOther)
+            bool offHomeBcast = linkUp && tgtCh > 14u && tgtCh != 149u &&
+                                !(awdlUnicastActiveUntil != 0 && (int32_t)(awdlUnicastActiveUntil - ticks) > 0);
+            gated = mc ? awdlShouldHoldBcast149(g2Now, qAge, offHomeBcast ? 520u : 65u, mcChecked, mcSyncedOther)
                        : awdlShouldHoldForPeerCh(curCh, item.f, g2Now, qAge, &remUs, &next149);
         }
         if (gated) anyGated = true;
@@ -3357,7 +3363,8 @@ void WTLWireless::awdlDrainTx(uint8_t curCh, bool checkChannel) {
             uint32_t qAge = (uint32_t)(ticks - item.queuedAt);
             if (!(item.f[4] & 1))
                 gated = awdlShouldHoldForPeerCh(curCh, item.f + 4, g2Now, qAge);
-            else if (curCh == 149 && active && item.len >= 40 && item.f[24] == 0x7f && item.f[30] == 0x00)
+            else if (curCh == 149 && (active || (linkUp && tgtCh > 14u && tgtCh != 149u)) &&
+                     item.len >= 40 && item.f[24] == 0x7f && (item.f[30] == 0x00 || item.f[30] == 0x03))
                 gated = awdlShouldHoldBcast149(g2Now, qAge, 550u, psfChecked, psfHold);
         }
         if (canTx && !gated) {
@@ -3786,18 +3793,30 @@ void WTLWireless::awdlService() {
     bool hasUrgentAf = false;
     for (uint8_t idx = awdlTxTail; idx != awdlTxHead; idx = (uint8_t)((idx + 1) & (kAwdlTxQ - 1))) {
         const AwdlTxItem &item = awdlTxQ[idx];
-        if ((!item.ch || item.ch == wantCh) && !(item.len >= 40 && item.f[30] == 0x00 && (item.f[4] & 1))) {
+        bool isBcastAwdlAf = (item.f[4] & 1) && item.len >= 40 && item.f[24] == 0x7f &&
+                             (item.f[30] == 0x00 || item.f[30] == 0x03);
+        if ((!item.ch || item.ch == wantCh) && !isBcastAwdlAf) {
             hasUrgentAf = true;
             break;
+        }
+    }
+    bool hasUcastData = false;
+    if (hasData) {
+        uint16_t dn = (uint16_t)((awdlDataTxHead - awdlDataTxTail) & (kAwdlDataTxQ - 1));
+        for (uint16_t k = 0; k < dn; k++) {
+            const AwdlDataTxItem &item = awdlDataTxQ[(awdlDataTxTail + k) & (kAwdlDataTxQ - 1)];
+            if (!(item.f[0] & 1)) { hasUcastData = true; break; }
         }
     }
     bool hasTx = (awdlTxHead != awdlTxTail) || hasData;
     bool offHome149 = (wantCh == 149u && linkUp && tgtCh > 14u && tgtCh != 149u);
     bool passiveSync149 = offHome149 && !hasTx && ucPeer < 0;
+    bool activeUcast = unicastActive || hasUcastData || hasUrgentAf || ucPeer >= 0;
+    bool offHomeBcastAlign = offHome149 && !activeUcast;
     if (!hasTx && !passiveSync149) awdlSyncConsecAlign = 0;
     bool holdAligned = awdlSyncAlignUntil != 0 && (int32_t)(ticks - awdlSyncAlignUntil) < 0;
     bool urgentReady = hasUrgentAf && (!holdAligned || (int32_t)(awdlSyncAlignUntil - ticks) > 80);
-    bool waitHold = holdAligned && (!hasData || awdlSyncAlignForData) && !urgentReady;
+    bool waitHold = holdAligned && (!hasUcastData || awdlSyncAlignForData) && !urgentReady;
     if (awdlKeepPmForSwitch || (int32_t)(ticks - awdlNextDwellAt) >= 0 ||
         (!waitHold && (hasTx || (awdlFollowPeerCh && ucPeer >= 0)) && (int32_t)(ticks - awdlRocEndAt) >= (int32_t)activeCd)) {
         awdlSyncAlignUntil = 0;
@@ -3827,7 +3846,8 @@ void WTLWireless::awdlService() {
                     }
                 }
                 if (wantCh == 149u && hasMcastData && !foundSync)
-                    foundSync = awdlBestSyncCh149(g2Now, minWaitUs, matchSpanUs);
+                    foundSync = awdlBestSyncCh149(g2Now, minWaitUs, matchSpanUs, nullptr,
+                                                  offHomeBcastAlign ? 150000u : 35000u);
             } else {
                 bool needBcastSync = false;
                 for (uint8_t idx = awdlTxTail; idx != awdlTxHead; idx = (uint8_t)((idx + 1) & (kAwdlTxQ - 1))) {
@@ -3852,10 +3872,11 @@ void WTLWireless::awdlService() {
                     }
                 }
                 if (wantCh == 149u && (needBcastSync || passiveSync149) && !foundSync)
-                    foundSync = awdlBestSyncCh149(g2Now, minWaitUs, matchSpanUs);
+                    foundSync = awdlBestSyncCh149(g2Now, minWaitUs, matchSpanUs, nullptr,
+                                                  offHomeBcastAlign ? 150000u : ((activeUcast || dataActive) ? 35000u : 110000u));
             }
-            const uint32_t leadUs = (linkUp && portOpen) ? 10000u : 6000u;
-            const uint32_t maxAlignUs = (unicastActive || hasData || hasUrgentAf || dataActive) ? 35000u : 220000u;
+            const uint32_t leadUs = offHomeBcastAlign ? 18000u : ((linkUp && portOpen) ? 10000u : 6000u);
+            const uint32_t maxAlignUs = offHomeBcastAlign ? 520000u : ((activeUcast || hasData || dataActive) ? 35000u : 220000u);
             if (foundSync) {
                 // Never defer twice without running a ROC, never starve aged data, and never align-wait active unicast data.
                 if (!awdlPmState && (!unicastActive || !hasData) && !unassocActive && awdlSyncConsecAlign == 0 && (!hasData || oldestDataAge < 500u) &&
@@ -3865,7 +3886,7 @@ void WTLWireless::awdlService() {
                     if (waitMs < 1u) waitMs = 1u;
                     awdlNextDwellAt = ticks + waitMs;
                     awdlSyncAlignUntil = awdlNextDwellAt;
-                    awdlSyncAlignForData = hasData;
+                    awdlSyncAlignForData = hasUcastData;
                     awdlSyncAlignWaits++;
                     awdlSyncConsecAlign++;
                     return;
@@ -3877,7 +3898,7 @@ void WTLWireless::awdlService() {
                     uint32_t minSpan = (llwStreaming && wantCh == 149u && tgtCh > 14u && tgtCh != 149u) ? 14u : 22u;
                     if (spanMs < minSpan) spanMs = minSpan;
                     rocDwell = spanMs;
-                } else if (passiveSync149) {
+                } else if (offHomeBcastAlign) {
                     uint32_t waitPart = (minWaitUs <= (leadUs + 2000u)) ? minWaitUs : 0u;
                     uint32_t spanMs = (waitPart + matchSpanUs) / 1000u + 16u;
                     if (spanMs < 36u) spanMs = 36u;

@@ -261,7 +261,8 @@ private:
     bool awdlPeerNextCh149(int pIdx, uint32_t g2Us, uint32_t &waitUsOut, uint32_t &spanUsOut) const {
         return awdlPeerNextCh(pIdx, g2Us, 149u, waitUsOut, spanUsOut);
     }
-    bool awdlBestSyncCh149(uint32_t g2Us, uint32_t &waitUsOut, uint32_t &spanUsOut, uint32_t *intoUsOut = nullptr) const;
+    bool awdlBestSyncCh149(uint32_t g2Us, uint32_t &waitUsOut, uint32_t &spanUsOut, uint32_t *intoUsOut = nullptr,
+                           uint32_t maxPeakWaitUs = 0) const;
     bool awdlShouldHoldForPeerCh(uint8_t targetCh, const uint8_t peer[6], uint32_t g2Us, uint32_t qAge,
                                    uint32_t *remUsOut = nullptr, bool *nextMatchOut = nullptr) const;
     bool awdlShouldHoldForPeer149(const uint8_t peer[6], uint32_t g2Us, uint32_t qAge,
