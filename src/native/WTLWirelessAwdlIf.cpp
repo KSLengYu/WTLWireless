@@ -607,7 +607,7 @@ void WTLWirelessAwdlIf::drainRxActions() {
         uint32_t outLen = rxScratch.len;
         bool rangingAct = ctl && ctl->rangingAllowed() && ctl->rangingSessionActive();
         bool patchRangeable = ctl && ctl->rangingAllowed();
-        bool patchDiscovery = rangingAct && rxScratch.ch == 6u;
+        bool patchDiscovery = patchRangeable && rxScratch.ch == 6u && (rangingAct || pickSocialChannel() == 6u);
         if (patchRangeable && rxScratch.len >= 21u &&
             rxScratch.body[0] == 0x7f && rxScratch.body[1] == 0x00 && rxScratch.body[2] == 0x17 &&
             rxScratch.body[3] == 0xf2 && rxScratch.body[4] == 0x08) {
@@ -616,21 +616,36 @@ void WTLWirelessAwdlIf::drainRxActions() {
                 uint8_t t = rxScratch.body[o];
                 uint16_t tl = load<uint16_t>(rxScratch.body, o + 1u);
                 if (o + 3u + tl > rxScratch.len) break;
-                if (t == 0x06 && tl >= 2u) {
+                if (t == 0x0cu && tl >= 2u) {
+                    // TLV 0x0c = AWDL Data Path State (NOT 0x06 Service Parameters).
                     dpOff = o;
                     dpLen = tl;
-                    if (patchDiscovery && tl >= 7u) {
+                    if (patchDiscovery) {
                         uint16_t flags = load<uint16_t>(rxScratch.body, o + 3u);
-                        uint32_t pos = 10u;
-                        if (flags & 0x0001u) pos += 8u;
-                        if (flags & 0x0002u) pos += 6u;
-                        if (flags & 0x0004u) pos += 6u;
-                        if (flags & 0x1000u) pos += 6u;
-                        if ((flags & 0x8000u) != 0) {
-                            if (pos + 2u <= 3u + tl) extInPlaceOff = o + pos;
-                        } else if (pos == 3u + tl && rxScratch.len + 2u <= 1500u) {
-                            extAppendOff = o + pos;
-                            outLen = rxScratch.len + 2u;
+                        uint32_t pos = 5u;
+                        uint32_t end = 3u + (uint32_t)tl;
+                        bool ok = true;
+                        if (flags & 0x0100u) pos += 3u;     // country code
+                        if (flags & 0x0200u) pos += 2u;     // social channel / map
+                        if (flags & 0x0001u) pos += 8u;     // infra BSSID + channel
+                        if (flags & 0x0002u) pos += 6u;     // infra address
+                        if (flags & 0x0004u) pos += 6u;     // AWDL address
+                        if (flags & 0x0010u) pos += 2u;     // UMI
+                        if (flags & 0x1000u) {              // variable-length UMI/unicast options
+                            if (pos + 2u <= end) {
+                                uint16_t optLen = load<uint16_t>(rxScratch.body, o + pos);
+                                pos += 2u + (uint32_t)optLen;
+                            } else {
+                                ok = false;
+                            }
+                        }
+                        if (ok) {
+                            if ((flags & 0x8000u) != 0) {
+                                if (pos + 2u <= end) extInPlaceOff = o + pos;
+                            } else if (pos == end && rxScratch.len + 2u <= 1500u) {
+                                extAppendOff = o + pos;
+                                outLen = rxScratch.len + 2u;
+                            }
                         }
                     }
                     break;
