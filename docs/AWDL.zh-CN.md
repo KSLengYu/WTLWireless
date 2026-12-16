@@ -1,16 +1,23 @@
-# MediaTek MT7925 上的原生 AWDL 与隔空投送（`awdl0`）
+# MediaTek MT7925 上的原生 AWDL、随航与手表解锁（`awdl0` / `llw0`）
 
 [English](AWDL.md) | **简体中文**
 
-在保持 `en1` 主网正常连接与上网的前提下，为运行 macOS Tahoe 26（`25G332`）的 MediaTek MT7925 提供原生 `awdl0` 接口与高速双向隔空投送（AirDrop）实验性支持（编译期由 `MTK_HAS_AWDL` 控制，运行期**默认关闭**，需在 `boot-args` 中传入 `mtkawdl=1` 启用）。
+在保持 `en1` 主网连接的前提下，为运行 macOS Tahoe 26（`25G332` / `25G342`）的 MediaTek MT7925 提供原生 `awdl0` 和低延迟 `llw0` 接口实验性支持（编译期由 `MTK_HAS_AWDL` 控制，运行期默认关闭，需在 `boot-args` 中传入 `mtkawdl=1` 开启），覆盖双向隔空投送、Apple Watch 解锁、随航、个人热点和连续互通相机。
 
 未传入 `mtkawdl=1` 或构建于不含 AWDL 头文件的 ABI（如 `24H32`、`25G241`、`25G416`）时，驱动保持 `core ops v6` 路径，非 AWDL Wi-Fi 行为与上游 `0.15.5` 一致。
 
 ## 启用方式与适用范围
 
-- 在原有 `boot-args`（`mtkfe=native mtknativeif=1`）基础上追加 **`mtkawdl=1`**，才会暴露 AWDL 能力并由 `wifip2pd` / `IO80211AWDLPeerManager` 按需创建 `awdl0`（`role 6`）。
-- 当前 `IO80211VirtualInterface` / `IO80211AWDLProtocol` 接口定义适配 `25G332`（[abi/25G332/](../abi/25G332)）；针对 `24H32`、`25G241`、`25G416` 构建时自动以 `MTK_HAS_AWDL=0` 编译，不影响原有功能。
-- Sidecar（随航）与 Continuity Camera（连续互通相机）尚未实测。
+- 在原有 `boot-args`（`mtkfe=native mtknativeif=1`）基础上追加 `mtkawdl=1`，才会暴露 AWDL 能力并创建 `awdl0`（`role 6`）与 `llw0`。
+- 可选启动参数：`mtkranging=0` 关闭 Apple Watch 解锁测距；`mtkrangingrssi=<dBm>` 调整 RSSI 门限（默认 `-60`）。
+- 在 macOS Tahoe 上需配合 `BtLeDlFix.kext` / `BtRpaFix`，iOS -> Mac 的蓝牙发现才会正常触发 `sharingd` `Found BLE device`。
+- 当前 `IO80211VirtualInterface` / `IO80211AWDLProtocol` 接口定义适配 `25G332`（`25G342` 共用同一内核 ABI，见 [abi/25G332/](../abi/25G332)）；针对 `24H32`、`25G241`、`25G416` 构建时以 `MTK_HAS_AWDL=0` 编译，保留槽位桩代码。
+- MT7925（`25G342`）各功能实测状态与局限：
+  - 隔空投送（`awdl0`）：支持双向传输与非 149 主信道下 `80 MHz` 数据；`43a0df7`、`82bcbbe`、`e7bbc8f` 补齐了非 149 主信道下对 `ch 149` 的被动/广播时隙对齐及关联态 20 s 全信道扫描缓存。ch 153 主网 + iPhone 关 Wi-Fi 实测：热态 `0.60–1.80 s`，闲置 37 s 冷启 `2.68 s`（ch 161 反馈热态 `1.18–1.48 s`）。
+  - Apple Watch 解锁：通过 ch 6 Assisted Discovery、RSSI 门控测距（`0xf1`/`0xf2`/`0xf3`）和 `AWDL_DATA_PATH_STATE_TLV`（`0x0c`）的 `Rangeable` / `Ranging Discovery` 位修补（`e4c995d`）实现；包括手表从 `I:0` 休眠唤醒在内，总解锁耗时 `1.86–3.86 s`（测距 `553–1111 ms`）。
+  - 随航（`llw0`）：使用 `WTLWirelessLlwIf` + TID 7 TX BA 与流信道隔离（`dbeacef`）。主网在 ch 149 时稳在 `60 Mbps` `RemoteBWE`、`0%` 丢包；主网在 ch 153 时实测 `0.00%` 丢包、`24–54 Mbps` `RemoteBWE`，但因 iPad 每 128 ms 跳去 ch 149，RTT 会周期性抖到 `18–22 ms`；主网在干扰较大的 ch 161（50% 跳频）仍可能卡顿。
+  - 个人热点：支持 Tahoe 多 SSID 定向扫描与 13 字节 Apple Device IE（`00:17:f2:0b`，`9558b3b`）。
+  - 连续互通相机：可正常连接，但视频画面质量仍较差。
 
 ## 核心四层架构
 
@@ -52,3 +59,14 @@ WTLWireless 核心驱动 (MtkNet.cpp / MtkBa.cpp / MtkJoin.cpp)
 
 1. **旁路 Apple 设备与 `RealTimeGroup`（`25% / 50% / ~100%` 时隙占空）**：周边存在开着 Wi-Fi 的旁路 Apple 设备且与 iPhone 同在同一个路由器信道（例如 `ch 36`）时，系统会进入 `25%` RealTimeGroup 协同模式（16 槽中仅 4 槽在 `ch 149`），速率受限于物理占空在 `~1.7 MB/s`；分开信道升至 `50%` 占空（`~4.1 MB/s`）；关闭旁路 Apple 设备 Wi-Fi 后才释放近 `100%` `ch 149` 窗口达到 `~11 MB/s`。
 2. **物理带宽上限（`ch 149` / `20 MHz` VHT 2SS MCS8）**：`~11 MB/s` 已接近 `20 MHz` VHT 2SS MCS8 扣除协议头与 `en1` 主网切频保活开销后的实际峰值。
+
+## 近期改动
+
+- `e4c995d`：将 Watch 解锁 TLV 修补目标从 `0x06` 更正为真正的 `AWDL_DATA_PATH_STATE_TLV`（`0x0c`），按可选字段偏移定位 `extflags` 并置位 `Ranging Discovery`（`0x0002`），同时在 ch 6 Assisted Discovery 阶段提前修补，解决手表 `I:0` 唤醒偶发 `Code=137` 超时。
+- `e7bbc8f`：关联且 AWDL 开启时缩短全信道扫描驻留（`25/45 ms` 对比 `60/120 ms`），并将匹配的全信道后台扫描缓存 20 s 返回（4.5 分钟窗口 `airportd` 均 `1.4–9.9 ms` 走缓存，新增全信道扫描 `0` 次）。
+- `82bcbbe`：将非 149 主信道的 `ch 149` 对齐与门控扩展到广播 PSF/MIF 与组播 mDNS，并增加峰值槽位短窗口前瞻（`maxPeakWaitUs`）。
+- `43a0df7`：被动发现阶段调用 `awdlBestSyncCh149()` 对齐近场 peer 的 `ch 149` 槽位，并在 AWDL 发包时取消进行中的全信道扫描。
+- `dbeacef`：隔离随航 `llw0` 流信道并修复主网在 `ch 149` AP 时的跨网段隔空投送。
+- `53911c3`：随航或 AWDL 传输期间由缓存直接应答定向全信道扫描。
+- `9558b3b`：修复冷启动 `wifip2pd` 竞态（`getAssocState`）、提升 `80 MHz` 隔空投送流水线吞吐，并加入个人热点多 SSID 定向扫描与 Apple Device IE。
+- `df5d07d`：实现 Apple Watch 自动解锁测距 ioctl（`0xf1`–`0xf3`）与扫描取消（实测 `3.91 s` 解锁）。

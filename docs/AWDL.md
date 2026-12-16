@@ -1,16 +1,23 @@
-# AWDL & AirDrop (`awdl0`) on MediaTek MT7925
+# AWDL, AirDrop, Sidecar & Watch Auto Unlock (`awdl0` / `llw0`) on MediaTek MT7925
 
 **English** | [简体中文](AWDL.zh-CN.md)
 
-Experimental Apple Wireless Direct Link (`awdl0`) and bidirectional AirDrop support alongside active infrastructure Wi-Fi (`en1`) on macOS Tahoe 26 (`25G332`, gated at compile time by `MTK_HAS_AWDL=1` and disabled at runtime unless `mtkawdl=1` is passed in `boot-args`).
+Experimental Apple Wireless Direct Link (`awdl0`) and low-latency Wi-Fi (`llw0`) support alongside active infrastructure Wi-Fi (`en1`) on macOS Tahoe 26 (`25G332` / `25G342`, gated at compile time by `MTK_HAS_AWDL=1` and disabled at runtime unless `mtkawdl=1` is passed in `boot-args`). It covers bidirectional AirDrop, Apple Watch Auto Unlock, Sidecar, Instant Hotspot, and Continuity Camera.
 
-When `mtkawdl=1` is **not** set (or on ABIs without AWDL headers such as `24H32`, `25G241`, and `25G416`), the controller stays on `core ops v6` and infrastructure Wi-Fi behaviour is unchanged.
+When `mtkawdl=1` is not set (or on ABIs without AWDL headers such as `24H32`, `25G241`, and `25G416`), the controller stays on `core ops v6` and infrastructure Wi-Fi behaviour is unchanged.
 
 ## Opt-in Boot-arg & Scope
 
-- Add `mtkawdl=1` to `boot-args` alongside `mtkfe=native mtknativeif=1` to expose AWDL capabilities (`awdl=1`) and allow `wifip2pd` / `IO80211AWDLPeerManager` to create `awdl0` (`role 6`).
-- Current `IO80211VirtualInterface` / `IO80211AWDLProtocol` headers cover macOS `25G332` (`abi/25G332/`). Builds targeting `24H32`, `25G241`, or `25G416` compile cleanly with `MTK_HAS_AWDL=0` and keep request-slot stubs.
-- Sidecar and Continuity Camera are untested.
+- Add `mtkawdl=1` alongside `mtkfe=native mtknativeif=1` in `boot-args` to expose AWDL (`awdl0`, `role 6`) and LLW (`llw0`).
+- Optional boot-args: `mtkranging=0` disables Apple Watch ranging/Auto Unlock; `mtkrangingrssi=<dBm>` sets the RSSI gate (default `-60`).
+- On macOS Tahoe, pair with `BtLeDlFix.kext` / `BtRpaFix` for iOS-to-Mac BLE discovery (`sharingd` `Found BLE device`).
+- Current `IO80211VirtualInterface` / `IO80211AWDLProtocol` headers target `25G332` (`25G342` uses the same kernel ABI). Builds targeting `24H32`, `25G241`, or `25G416` compile with `MTK_HAS_AWDL=0` and keep request-slot stubs.
+- Feature status and limits on MT7925 (`25G342`):
+  - AirDrop (`awdl0`): bidirectional, 80 MHz on home/non-149 data, passive and broadcast ch 149 slot alignment plus a 20 s associated-AWDL full-scan cache (`43a0df7`, `82bcbbe`, `e7bbc8f`). On ch 153 with iPhone Wi-Fi OFF: `0.60–1.80 s` warm, `2.68 s` cold after 37 s idle (`1.18–1.48 s` warm reported on ch 161).
+  - Apple Watch Auto Unlock: ch 6 Assisted Discovery, RSSI-gated ranging (`0xf1`/`0xf2`/`0xf3`), and `AWDL_DATA_PATH_STATE_TLV` (`0x0c`) `Rangeable` + `Ranging Discovery` patching (`e4c995d`). `1.86–3.86 s` total (`553–1111 ms` ranging), including unassociated `I:0` wakeups.
+  - Sidecar (`llw0`): `WTLWirelessLlwIf` + TID 7 TX BA + stream channel isolation (`dbeacef`). Holds `60 Mbps` `RemoteBWE` and `0%` PLR on a ch 149 AP; on a ch 153 AP it measures `0.00%` PLR and `24–54 Mbps` `RemoteBWE` with `18–22 ms` RTT jitter every 128 ms when the iPad hops to ch 149; on noisy or 50%-hop ch 161 APs it can still stutter.
+  - Instant Hotspot: Tahoe multi-SSID directed active scan plus the 13-byte Apple Device IE (`00:17:f2:0b`, `9558b3b`).
+  - Continuity Camera: connects; video quality is still rough.
 
 ## Four-Layer Architecture
 
@@ -52,3 +59,14 @@ All tests carried ~35–37 MB transfers with `0 retransmitted bytes` while `en1`
 
 1. **RealTimeGroup (`25%`) & Duty Cycle (`25%` / `50%` / `~100%`)**: When another nearby Apple device (such as a second Mac on the same iCloud account) is connected to the same AP channel (`ch 36`), Apple shifts AWDL into `25%` RealTimeGroup scheduling (`4/16` slots on `ch 149`), capping physical throughput near `~1.7 MB/s`. Separating AP channels (`ch 153` vs `ch 36`) yields `50%` duty (`~4.1 MB/s`), and turning off nearby Apple peers' Wi-Fi unlocks `~100%` `ch 149` duty (`~11 MB/s`).
 2. **Physical Link Cap (`ch 149` / `20 MHz` VHT 2SS MCS8)**: Data transfers use `20 MHz` on social channel `ch 149` (`~11 MB/s` after protocol + `en1` Null-PM keepalive overhead).
+
+## Recent Changes
+
+- `e4c995d`: Fixed Watch Auto Unlock `Code=137` timeouts on `I:0` wakeups by patching `AWDL_DATA_PATH_STATE_TLV` (`0x0c`) instead of `0x06`, parsing optional fields before `extflags` (`0x0002` Ranging Discovery), and enabling ch 6 patching during Assisted Discovery.
+- `e7bbc8f`: Shortened associated-AWDL full-scan dwell (`25/45 ms` vs `60/120 ms`) and served matching scans from cache for 20 s (`1.4–9.9 ms` `airportd` response, `0` new full scans over 4.5 min).
+- `82bcbbe`: Extended off-home ch 149 alignment and gating to broadcast PSF/MIF and multicast mDNS with peak-slot lookahead (`maxPeakWaitUs`).
+- `43a0df7`: Enabled passive off-home ch 149 ROC slot alignment (`awdlBestSyncCh149()`) and cancelled active full scans when AWDL TX starts.
+- `dbeacef`: Isolated Sidecar `llw0` stream channels and fixed cross-Wi-Fi AirDrop on ch 149 APs.
+- `53911c3`: Served directed full-channel scans from cache while Sidecar or AWDL streams are active.
+- `9558b3b`: Fixed cold-boot `wifip2pd` race (`getAssocState`), boosted AirDrop 80 MHz pipelining, and added Instant Hotspot directed probing + 13-byte Apple Device IE.
+- `df5d07d`: Added Apple Watch Auto Unlock ranging ioctls (`0xf1`–`0xf3`) and ch 6 scan cancellation (`3.91 s` unlock).
