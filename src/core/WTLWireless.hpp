@@ -403,13 +403,14 @@ private:
     int nBss = 0;
     uint32_t bssGen = 0;                       // bumped per scan, see MtkBss::seenGen
     bool scanRunning = false, scanWanted = false, scanEverDone = false;
-    uint32_t scanStartedAt = 0, scanDoneAt = 0, scanFinishedAt = 0, scanDeferAt = 0, scans = 0, scanFails = 0;
+    uint32_t scanStartedAt = 0, scanDoneAt = 0, scanFinishedAt = 0, scanDeferAt = 0, lastFullScanOkAt = 0, scans = 0, scanFails = 0;
     uint8_t scanSeq = 0;
     bool scanCancelWanted = false, scanCancelSent = false;
     uint32_t scanCancelAt = 0, scanCancels = 0;
     uint8_t scanActiveSeq = 0;
     uint8_t scanReqSsid[32] = {}, scanReqSsidLen = 0, scanReqCh = 0;
     uint8_t scanActiveSsid[32] = {}, scanActiveSsidLen = 0, scanActiveCh = 0;
+    uint8_t lastFullScanSsid[32] = {}, lastFullScanSsidLen = 0;
     bool scanRunningDirected = false;
     uint32_t scanDirectedCount = 0;
     uint8_t devBand = 0;                       // MTK_Q_BAND_IDX chips: band_idx of the DEV_INFO record (0 2.4 GHz, 1 5 and 6 GHz)

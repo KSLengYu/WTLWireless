@@ -713,8 +713,9 @@ int WTLWireless::scanStart() {
     w[4] = 1;                                     // active (the firmware stays passive on NO_IR channels)
     w[5] = 2;                                     // probe_req_num
     w[6] = 1u << 5;                               // SCAN_FUNC_SPLIT_SCAN
-    put16(w + 8, 60);                             // channel_min_dwell_time
-    put16(w + 10, 120);                           // channel_dwell_time
+    bool fastAssocScan = linkUp && joinState == 5 && awdlOn && scanActiveCh == 0;
+    put16(w + 8, fastAssocScan ? 25 : 60);        // channel_min_dwell_time
+    put16(w + 10, fastAssocScan ? 45 : 120);      // channel_dwell_time
     w += 20;
     put16(w, 10); put16(w + 2, 368);              // UNI_SCAN_SSID
     if (scanActiveSsidLen > 0) {
@@ -806,6 +807,11 @@ void WTLWireless::scanService() {
                       ticks - scanStartedAt >= SCAN_TIMEOUT_TICKS;
         if (!finish) return;
         bool deferDoneForDirected = (scanWanted && scanReqSsidLen > 0 && !scanRunningDirected);
+        if (scanDoneAt != 0 && !cancelFinish && scanActiveCh == 0) {
+            lastFullScanOkAt = ticks ? ticks : 1u;
+            lastFullScanSsidLen = scanActiveSsidLen;
+            if (scanActiveSsidLen) memcpy(lastFullScanSsid, scanActiveSsid, scanActiveSsidLen);
+        }
         scanRunning = false;
         scanRunningDirected = false;
         scanActiveSsidLen = 0;
@@ -831,7 +837,13 @@ void WTLWireless::scanService() {
     }
     if (scanWanted && !fwDead && !awdlScanRunning && (joinState == 0 || joinState == 5)) {
         bool deferDirectedMenuScan = linkUp && joinState == 5 && scanReqCh == 0;
-        if ((scanReqSsidLen == 0 || deferDirectedMenuScan) && awdlShouldDeferScan()) {
+        bool sameScanSsid = (scanReqSsidLen == 0) ||
+                            (scanReqSsidLen == lastFullScanSsidLen &&
+                             memcmp(scanReqSsid, lastFullScanSsid, scanReqSsidLen) == 0);
+        bool freshFullScanCache = deferDirectedMenuScan && awdlOn && userScanPending &&
+                                  scanEverDone && nBss > 0 && sameScanSsid &&
+                                  lastFullScanOkAt != 0 && (uint32_t)(ticks - lastFullScanOkAt) < 20000u;
+        if (freshFullScanCache || ((scanReqSsidLen == 0 || deferDirectedMenuScan) && awdlShouldDeferScan())) {
             // Answer OS/user scan from cache while AWDL is active so ScanManagerFamily doesn't stall 20s in Scan+Data.
             if (userScanPending && scanEverDone && nBss > 0) {
                 scanWanted = false;
