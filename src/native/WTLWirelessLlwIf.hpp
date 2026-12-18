@@ -74,9 +74,9 @@ private:
 
     struct RxFrame { uint32_t length; uint8_t bytes[1600]; };
     struct TxItem { const uint8_t *bytes; uint32_t length; int result; };
-    static const uint32_t kPoolPackets = 256, kPoolBufferSize = 0x800;
-    static const uint32_t kTxCapacity = 0x80, kRxCapacity = 0x100;
-    static const uint32_t kRxRing = 256, kRxBatch = 64, kTxBatch = 32, kTickMs = 1;
+    static const uint32_t kPoolPackets = 0x800, kPoolBufferSize = 0x800;
+    static const uint32_t kTxCapacity = 0x200, kRxCapacity = 0x100;
+    static const uint32_t kRxRing = 256, kRxBatch = 64, kTxBatch = 64, kTxPending = 512, kTickMs = 1;
     static const uint32_t kTrackedPorts = 16;
 
     WTLWirelessNative *ctl = nullptr;
@@ -97,7 +97,7 @@ private:
     RxFrame *rxRing = nullptr;
     uint32_t rxHead = 0, rxTail = 0;
     TxItem *txBatch = nullptr;
-    IOSkywalkPacket *pendingTx[256] = {};
+    IOSkywalkPacket *pendingTx[kTxPending] = {};
     uint32_t pendingCount = 0;
     uint16_t trackedPorts[kTrackedPorts] = {};
     uint32_t trackedHead = 0;

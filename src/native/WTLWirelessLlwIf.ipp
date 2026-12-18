@@ -357,9 +357,9 @@ IOReturn WTLWirelessLlwIf::gatedTx(OSObject *owner, void *arg, void *, void *, v
 uint32_t WTLWirelessLlwIf::submitPackets(IOSkywalkPacket *const *packets, uint32_t count) {
     diagTxCalls++;
     if (stopping || !dpEnabled || !packets || !txBatch || !coreLoop || !ops8) return 0;
-    if (pendingCount + 1 > 256) { txPendingFull = true; return 0; }
+    if (pendingCount + 1 > kTxPending) { txPendingFull = true; return 0; }
     uint32_t n = 0;
-    for (; n < count && n < kTxBatch && pendingCount + n < 256; n++) {
+    for (; n < count && n < kTxBatch && pendingCount + n < kTxPending; n++) {
         IOSkywalkPacket *p = packets[n];
         TxItem &t = txBatch[n];
         t.bytes = nullptr;
@@ -386,7 +386,7 @@ uint32_t WTLWirelessLlwIf::submitPackets(IOSkywalkPacket *const *packets, uint32
         if (t.result == MTK_TX_OK) txSent++; else txDropped++;
         pendingTx[pendingCount++] = packets[used];
     }
-    if (used == n && n < count && pendingCount >= 256) txPendingFull = true;
+    if (used == n && n < count && pendingCount >= kTxPending) txPendingFull = true;
     return used;
 }
 
@@ -410,7 +410,7 @@ void WTLWirelessLlwIf::restartTx() {
         txSpace = false;
         IOLockUnlock(rxLock);
     }
-    if (txPendingFull && pendingCount < 256 - kTxBatch) { txPendingFull = false; space = true; }
+    if (txPendingFull && pendingCount < kTxPending - kTxBatch) { txPendingFull = false; space = true; }
     if (space && dpEnabled)
         for (uint32_t i = 0; i < kNumTx; i++) if (txSub[i]) txSub[i]->requestDequeue(nullptr, 1);
 }
