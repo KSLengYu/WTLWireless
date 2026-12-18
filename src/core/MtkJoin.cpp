@@ -390,8 +390,9 @@ int WTLWireless::awdlStaRec(uint16_t wcid, const uint8_t peerMac[6], bool enable
     if (enable && rc == 0) {
         rmw(WTBL_UPDATE, 0xfff | (1u << 14), wcid | (1u << 14));
         pollMsec(WTBL_UPDATE, 1u << 31, 0, 50, 1);
-        if (awdlRaFixed && useVht)
-            awdlRaFixedRc = (int16_t)awdlSendRaFixed(wcid, awdlRaFixed);
+        uint8_t effRa = awdlEffRaFixed();
+        if (effRa && useVht)
+            awdlRaFixedRc = (int16_t)awdlSendRaFixed(wcid, effRa);
     }
     return rc;
 }
@@ -1217,7 +1218,7 @@ IOReturn WTLWireless::gatedUserCall(OSObject *owner, void *sel, void *in, void *
     case kMtkUcTune: {
         const uint32_t *kv = static_cast<const uint32_t *>(in);
         if (!kv) return kIOReturnBadArgument;
-        if (kv[0] >= 100 && kv[0] <= 144) {
+        if (kv[0] >= 100 && kv[0] <= 146) {
             bool markCap = false;
             if (kv[0] == 100) self->awdlTuneCh = (uint8_t)kv[1];
             else if (kv[0] == 101) self->awdlTuneDwell = kv[1] < 50 ? 50 : (kv[1] > 3000 ? 3000 : kv[1]);
@@ -1247,8 +1248,9 @@ IOReturn WTLWireless::gatedUserCall(OSObject *owner, void *sel, void *in, void *
                 self->awdlLastSub13[0] = self->awdlRocBadHex[0] = 0;
                 self->awdlRawSigHex[0] = self->awdlLastNonBa13[0] = self->awdlLastTransHex[0] = 0;
                 self->awdlTxsRawHex[0] = self->awdlPeerRxHex[0] = 0;
-                self->awdlTxTimeoutCount = self->awdlErrOn149 = self->awdlErrOff149 = 0;
-                self->awdlErrRocOff = self->awdlErrPeerOff = self->awdlErrLateEnq = self->awdlErrMid149 = self->awdlErrOther = 0;
+                self->awdlTxTimeoutCount = self->awdlTxFailTotal = self->awdlErrOn149 = self->awdlErrOff149 = 0;
+                self->awdlWdLastFail = self->awdlWdLastTxTo = 0;
+                self->awdlErrRocOff = self->awdlErrPeerOff = self->awdlErrLateEnq = self->awdlErrMid149 = self->awdlErrHome = self->awdlErrOther = 0;
                 self->awdlLastErrAttr[0] = 0;
                 bzero(self->awdlLvlTxOk, sizeof(self->awdlLvlTxOk));
                 bzero(self->awdlLvlTxFail, sizeof(self->awdlLvlTxFail));
@@ -1295,6 +1297,15 @@ IOReturn WTLWireless::gatedUserCall(OSObject *owner, void *sel, void *in, void *
             else if (kv[0] == 142) { self->awdlBeTxop = (uint16_t)(kv[1] <= 255 ? kv[1] : 255); self->awdlDevDirty = true; }
             else if (kv[0] == 143) { self->awdlRaFixed = (uint8_t)(kv[1] <= 3 ? kv[1] : 0); self->awdlRaFixedDirty = true; }
             else if (kv[0] == 144) { self->awdlFollowPeerCh = kv[1] != 0; }
+            else if (kv[0] == 146) {
+                self->awdlCongestGuard = kv[1] != 0;
+                if (!self->awdlCongestGuard && self->awdlCongestActive) {
+                    self->awdlCongestActive = false;
+                    self->awdlCongestBadWins = 0;
+                    self->awdlCongestCleanWins = 0;
+                    self->awdlRaFixedDirty = true;
+                }
+            }
             else return kIOReturnBadArgument;
             if (markCap) {
                 for (int i = 0; i < kAwdlMaxPeers; i++)

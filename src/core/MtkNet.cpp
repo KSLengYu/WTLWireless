@@ -87,6 +87,8 @@ void WTLWireless::txRelease(uint16_t slot) {
     txBusy[slot] = false;
     txBusyAwdl[slot] = false;
     txBusyPeer149[slot] = false;
+    txBusyEnqRoc[slot] = false;
+    txBusyEnqCh[slot] = 0;
     txBusyPeerIdx[slot] = -1;
     if (txInFlight) txInFlight--;
 }
@@ -203,26 +205,34 @@ void WTLWireless::txFree(const uint8_t *p, uint32_t len) {
                         awdlLvlTxOk[lvl]++;
                     } else {
                         awdlLvlTxFail[lvl]++;
+                        awdlTxFailTotal++;
                         (txBusyPeer149[id] ? awdlErrOn149 : awdlErrOff149)++;
-                        bool rocNow = awdlRocActive && awdlRocCh == 149 && !awdlRocAborting &&
-                                      txBusyEnqRocId[id] == awdlRocCount;
                         int8_t pIdx = txBusyPeerIdx[id];
                         uint8_t curSl = 0; uint32_t curInto = 0, curRem = 0;
                         bool hasSlot = pIdx >= 0 && awdlPeerSlotAt(pIdx, awdlG2NowUs(), curSl, curInto, curRem);
-                        if (!rocNow) awdlErrRocOff++;
-                        else if (hasSlot && awdlPeers[pIdx].schedCh[curSl] != 149) awdlErrPeerOff++;
+                        uint8_t enqCh = txBusyEnqCh[id];
+                        bool homeTx = !txBusyEnqRoc[id] && linkUp && tgtCh > 14u && enqCh == tgtCh;
+                        uint8_t expectCh = homeTx ? tgtCh : (enqCh ? enqCh : 149u);
+                        bool onExpectedCh = homeTx
+                            ? (!awdlRocActive && !awdlScanRunning && !awdlPmState)
+                            : (awdlRocActive && awdlRocCh == expectCh && !awdlRocAborting &&
+                               txBusyEnqRocId[id] == awdlRocCount);
+                        if (!onExpectedCh) awdlErrRocOff++;
+                        else if (hasSlot && awdlPeers[pIdx].schedCh[curSl] != expectCh) awdlErrPeerOff++;
                         else if (!txBusyEnqNext149[id] && txBusyEnqRemMs[id] < 15u) awdlErrLateEnq++;
-                        else if (hasSlot) awdlErrMid149++;
-                        else awdlErrOther++;
+                        else if (hasSlot) {
+                            if (homeTx && tgtCh != 149u) awdlErrHome++;
+                            else awdlErrMid149++;
+                        } else awdlErrOther++;
                         uint32_t ageMs = (uint32_t)(ticks - txBusyAt[id]);
                         uint32_t rocNowAge = awdlRocGrantSeen ? (uint32_t)(ticks - awdlRocStartAt) : 0u;
                         snprintf(awdlLastErrAttr, sizeof(awdlLastErrAttr),
                                  "st%u roc%u/%u rMs%u>%u qIf%u er%u:%u fr%u:%u sl%u",
-                                 curSt, rocNow ? 1u : 0u, awdlRocAborting ? 1u : 0u,
+                                 curSt, onExpectedCh ? 1u : 0u, awdlRocAborting ? 1u : 0u,
                                  txBusyEnqRocAge[id], rocNowAge, txBusyEnqInF[id],
                                  txBusyEnqRemMs[id], txBusyEnqNext149[id] ? 1u : 0u,
                                  hasSlot ? (curRem / 1000u) : 999u,
-                                 (hasSlot && awdlPeers[pIdx].schedCh[curSl] == 149) ? 1u : 0u,
+                                 (hasSlot && awdlPeers[pIdx].schedCh[curSl] == expectCh) ? 1u : 0u,
                                  (unsigned)ageMs);
                     }
                 }
@@ -1152,9 +1162,9 @@ void WTLWireless::publishW6() {
     }
     setNum("MtkAwdlCtrlViolation", awdlCtrlViolation);
     uint32_t lastFbSec = awdlLastFallbackTick ? (uint32_t)((ticks - awdlLastFallbackTick) / 1000u) : 0u;
-    snprintf(s, sizeof(s), "lvl %u auto %u max %u reason %s fb %u last_s %u",
+    snprintf(s, sizeof(s), "lvl %u auto %u max %u reason %s fb %u last_s %u cg %u/%u",
              awdlLevel, awdlAutoLevel ? 1u : 0u, awdlAutoMaxLevel, awdlLastLevelReason,
-             awdlFallbackCount, lastFbSec);
+             awdlFallbackCount, lastFbSec, awdlCongestActive ? 1u : 0u, awdlCongestCount);
     setProperty("MtkAwdlLevel", s);
     snprintf(s, sizeof(s), "tx_to %u err149 %u/%u | L0 %u/%u L1 %u/%u L2 %u/%u L3 %u/%u L4 %u/%u L5 %u/%u L6 %u/%u",
              awdlTxTimeoutCount, awdlErrOn149, awdlErrOff149,
@@ -1163,21 +1173,21 @@ void WTLWireless::publishW6() {
              awdlLvlTxOk[4], awdlLvlTxFail[4], awdlLvlTxOk[5], awdlLvlTxFail[5],
              awdlLvlTxOk[6], awdlLvlTxFail[6]);
     setProperty("MtkAwdlLevelStats", s);
-    snprintf(s, sizeof(s), "roc_off %u peer_off %u late_enq %u mid149 %u other %u | %s",
-             awdlErrRocOff, awdlErrPeerOff, awdlErrLateEnq, awdlErrMid149, awdlErrOther,
+    snprintf(s, sizeof(s), "roc_off %u peer_off %u late_enq %u mid149 %u home %u other %u | %s",
+             awdlErrRocOff, awdlErrPeerOff, awdlErrLateEnq, awdlErrMid149, awdlErrHome, awdlErrOther,
              awdlLastErrAttr[0] ? awdlLastErrAttr : "none");
     setProperty("MtkAwdlErrAttr", s);
     {
         char ts[256];
         snprintf(ts, sizeof(ts),
-                 "ch %u dwell %u cd %u mode %u flt %u txmode %u lastch %u | rm %u fr %u ofdm %x bw %u nss %u qos %u ret %u rxba %u txba %u wu %u sg %u nec %u rr %u rcap %u rgrd %u fba %u rbw %u inf %u icap %u sz %u txop %u ra %u rarc %d fp %u",
+                 "ch %u dwell %u cd %u mode %u flt %u txmode %u lastch %u | rm %u fr %u ofdm %x bw %u nss %u qos %u ret %u rxba %u txba %u wu %u sg %u nec %u rr %u rcap %u rgrd %u fba %u rbw %u inf %u icap %u sz %u txop %u ra %u rarc %d fp %u cg %u",
                  awdlTuneCh, awdlTuneDwell, awdlTuneCooldown, awdlTuneMode, awdlTuneFlt, awdlTuneTx, awdlRocCh,
                  awdlDataRateMode, awdlDataFixedRate, awdlDataOfdmMask, awdlDataBw, awdlDataNss, awdlDataQos, awdlDataRetries,
                  awdlDataRxBa ? 1u : 0u, awdlDataTxBa ? 1u : 0u, awdlCtrlWarmupPkts,
                  awdlSlotGuardUs, awdlNearEndCap, awdlRaResetOnWin ? 1u : 0u, awdlRocDwellCapMs, awdlRocTxGuardMs,
                  awdlForceBaOnFixed ? 1u : 0u, awdlRocBwEn ? 1u : 0u, awdlStaConnMode,
                  awdlTxInflightCap, awdlSeqZero ? 1u : 0u, awdlBeTxop, awdlRaFixed, (int)awdlRaFixedRc,
-                 awdlFollowPeerCh ? 1u : 0u);
+                 awdlFollowPeerCh ? 1u : 0u, awdlCongestGuard ? 1u : 0u);
         setProperty("MtkAwdlTune", ts);
     }
     {
@@ -2567,10 +2577,11 @@ void WTLWireless::awdlEnsurePeers() {
     }
     if (awdlRaFixedDirty) {
         awdlRaFixedDirty = false;
+        uint8_t effRa = awdlEffRaFixed();
         for (int i = 0; i < kAwdlMaxPeers; i++) {
             AwdlPeer &ap = awdlPeers[i];
             if (ap.used && ap.active && ap.capApplied)
-                awdlRaFixedRc = (int16_t)awdlSendRaFixed(ap.wcid, awdlRaFixed);
+                awdlRaFixedRc = (int16_t)awdlSendRaFixed(ap.wcid, effRa);
         }
     }
 }
@@ -2759,7 +2770,7 @@ bool WTLWireless::txAwdlDataFrame(const uint8_t *ethFrame, uint32_t len, bool sn
         }
         if (snap && qos && peerReady) qIdx = LMAC_AC_VO;
         tid = qos ? (snap ? 7u : (awdlDataTid & 7u)) : 0;
-        retries = awdlDataRetries ? awdlDataRetries : 15;
+        retries = awdlEffDataRetries();
     }
     uint32_t macHdrLen = qos ? 26u : 24u;
     uint32_t llcLen = snap ? 8u : 16u;
@@ -2832,6 +2843,8 @@ void WTLWireless::fillAwdlTxsSlotMeta(uint16_t qSlot, bool mc, int pIdx, uint8_t
     txBusyEnqInF[qSlot] = (uint8_t)(txInFlight < 255u ? txInFlight : 255u);
     txBusyEnqRocId[qSlot] = awdlRocCount;
     txBusyEnqRocAge[qSlot] = awdlRocGrantSeen ? (uint32_t)(ticks - awdlRocStartAt) : 0u;
+    txBusyEnqRoc[qSlot] = awdlRocActive;
+    txBusyEnqCh[qSlot] = curTxCh;
 }
 
 bool WTLWireless::txAwdlFrame(const uint8_t *frame, uint32_t len) {
@@ -3176,15 +3189,16 @@ bool WTLWireless::awdlShouldHoldForPeerCh(uint8_t targetCh, const uint8_t peer[6
     if (remUsOut) *remUsOut = pRem;
     if (nextMatchOut) *nextMatchOut = nextMatch;
     bool sameChHome = (!awdlRocActive && !awdlScanRunning && linkUp && tgtCh > 14u && targetCh == tgtCh && !awdlPmState);
+    uint32_t effGuard = awdlEffSlotGuardUs();
     uint32_t headGuard = (txInFlight <= 4u) ? 800u : 1500u;
-    uint32_t defTail = (sameChHome && awdlSlotGuardUs == 4000u) ? 3000u : (awdlSlotGuardUs ? awdlSlotGuardUs : 4000u);
+    uint32_t defTail = (sameChHome && effGuard == 4000u) ? 3000u : (effGuard ? effGuard : 4000u);
     uint32_t tailGuard = (txInFlight <= 4u) ? 2000u : defTail;
     if (!curMatch) return true;
     if (!prevMatch && pInto < headGuard) return true;
     if (!nextMatch && pRem < tailGuard) return true;
-    if (awdlSlotGuardUs) {
+    if (effGuard) {
         if (recentlyHeard || txInFlight <= 4u) return false;
-        return !nextMatch && pRem < (sameChHome && awdlSlotGuardUs == 4000u ? 3500u : 5500u);
+        return !nextMatch && pRem < (sameChHome && effGuard == 4000u ? 3500u : 5500u);
     }
     if (recentlyHeard && (nextMatch || pRem >= 3000u)) return false;
     return !nextMatch && pRem < 5500u;
@@ -3243,16 +3257,17 @@ void WTLWireless::awdlDrainData() {
                    : ((awdlTxInflightCap >= 8 && awdlTxInflightCap <= 24) ? awdlTxInflightCap : (awdlTxInflightCap > 32 ? awdlTxInflightCap : 24u)));
         uint32_t slotCap = maxCap;
         if (!mc && !next149 && awdlNearEndCap) {
+            uint32_t effGuard = awdlEffSlotGuardUs();
             if (sameChHome) {
-                uint32_t guardUs = (awdlSlotGuardUs == 4000u) ? 3000u : (awdlSlotGuardUs ? awdlSlotGuardUs : 3000u);
+                uint32_t guardUs = (effGuard == 4000u) ? 3000u : (effGuard ? effGuard : 3000u);
                 uint32_t budget = (remUs > guardUs) ? ((remUs - guardUs) / 100u) : 0u;
                 slotCap = budget < maxCap ? budget : maxCap;
             } else if (unassoc5g) {
-                uint32_t guardUs = awdlSlotGuardUs ? awdlSlotGuardUs : 4000u;
+                uint32_t guardUs = effGuard ? effGuard : 4000u;
                 uint32_t budget = (remUs > guardUs) ? ((remUs - guardUs) / 250u) : 0u;
                 slotCap = budget < maxCap ? budget : maxCap;
             } else {
-                uint32_t guardUs = awdlSlotGuardUs ? awdlSlotGuardUs : 4000u;
+                uint32_t guardUs = effGuard ? effGuard : 4000u;
                 uint32_t budget = (remUs > guardUs) ? ((remUs - guardUs) / 1000u) : 0u;
                 if (budget > awdlNearEndCap && remUs < 10000u) budget = awdlNearEndCap;
                 slotCap = budget < maxCap ? budget : maxCap;
@@ -3285,11 +3300,15 @@ void WTLWireless::awdlWatchdogService() {
     awdlWdNextTick = ticks + 500u;
     uint32_t dTx = awdlDataTxCount - awdlWdLastDataTx;
     uint32_t dTf = tfStatOnAwdl - awdlWdLastTfErr;
+    uint32_t dFail = awdlTxFailTotal - awdlWdLastFail;
+    uint32_t dTxTo = awdlTxTimeoutCount - awdlWdLastTxTo;
     uint32_t dBaTo = awdlBaTimeout - awdlWdLastBaTo;
     uint32_t dSyncS = awdlSyncPredSamples - awdlWdLastSyncSamples;
     uint32_t dSyncH = awdlSyncPredHits - awdlWdLastSyncHits;
     awdlWdLastDataTx = awdlDataTxCount;
     awdlWdLastTfErr = tfStatOnAwdl;
+    awdlWdLastFail = awdlTxFailTotal;
+    awdlWdLastTxTo = awdlTxTimeoutCount;
     awdlWdLastBaTo = awdlBaTimeout;
     awdlWdLastSyncSamples = awdlSyncPredSamples;
     awdlWdLastSyncHits = awdlSyncPredHits;
@@ -3299,6 +3318,44 @@ void WTLWireless::awdlWatchdogService() {
     if (awdlRaResetOnWin && dTx == 0 && awdlLastDataRxTick && (uint32_t)(ticks - awdlLastDataRxTick) > 500u) {
         for (int i = 0; i < kAwdlMaxPeers; i++)
             if (awdlPeers[i].used && awdlPeers[i].active) awdlPeers[i].pendingCap = true;
+    }
+    if (!awdlCongestGuard) {
+        if (awdlCongestActive) {
+            awdlCongestActive = false;
+            awdlCongestBadWins = 0;
+            awdlCongestCleanWins = 0;
+            awdlRaFixedDirty = true;
+        }
+    } else if (awdlLevel == 6) {
+        uint32_t dErr = dFail + dTxTo;
+        if (!awdlCongestActive) {
+            bool burstBad = (dTxTo >= 4u) || (dTx >= 20u && dErr >= 8u && dErr * 20u >= dTx);
+            bool mildBad = (dTxTo >= 1u) || (dTx >= 20u && dErr >= 3u && dErr * 100u >= dTx * 2u);
+            if (burstBad || (mildBad && ++awdlCongestBadWins >= 2u)) {
+                awdlCongestActive = true;
+                awdlCongestCount++;
+                awdlCongestUntil = ticks + 8000u;
+                awdlCongestBadWins = 0;
+                awdlCongestCleanWins = 0;
+                awdlRaFixedDirty = true;
+            } else if (!mildBad) {
+                awdlCongestBadWins = 0;
+            }
+        } else {
+            bool stillBad = (dTxTo > 0u) || (dTx >= 10u && (dErr >= 2u || dErr * 100u >= dTx));
+            if (stillBad) {
+                awdlCongestCleanWins = 0;
+                awdlCongestUntil = ticks + 4000u;
+            } else if ((int32_t)(ticks - awdlCongestUntil) >= 0) {
+                if (++awdlCongestCleanWins >= 12u ||
+                    (dTx == 0 && awdlLastDataDrainTick && (uint32_t)(ticks - awdlLastDataDrainTick) > 15000u)) {
+                    awdlCongestActive = false;
+                    awdlCongestCleanWins = 0;
+                    awdlCongestBadWins = 0;
+                    awdlRaFixedDirty = true;
+                }
+            }
+        }
     }
     if (!awdlAutoLevel) return;
     uint32_t txsErr16 = 0;
@@ -3526,7 +3583,11 @@ void WTLWireless::awdlService() {
         }
         bool llwStreaming = awdlLlwRecent(1000u);
         bool offHome149 = (awdlRocCh == 149u && linkUp && tgtCh > 14u && tgtCh != 149u);
-        uint32_t txGuard = (curDwell <= 24u) ? 6u : (awdlRocTxGuardMs ? awdlRocTxGuardMs : 10u);
+        uint32_t baseGuard = awdlRocTxGuardMs ? awdlRocTxGuardMs : 10u;
+        uint32_t txGuard = (curDwell <= 24u) ? 6u
+                         : ((offHome149 && curDwell <= 40u && (awdlCongestActive || llwStreaming))
+                                ? (baseGuard > 6u ? 6u : baseGuard)
+                                : baseGuard);
         if (txGuard >= curDwell / 2u) txGuard = curDwell / 2u;
         uint32_t txWin = curDwell > txGuard + 2u ? curDwell - txGuard : curDwell;
         bool earlyDone = false;

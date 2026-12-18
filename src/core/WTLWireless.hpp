@@ -519,8 +519,9 @@ private:
     uint32_t ticks = 0, lastTxTick = 0, rejoinAt = 0;
     bool txBusy[1024] = {};                    // 0.11.2: Tx data ring 1024 (was 256)
     bool txBusyAwdl[1024] = {}, txBusyPeer149[1024] = {}, txBusyEnqNext149[1024] = {}, txBusyAwdlAf[1024] = {};
+    bool txBusyEnqRoc[1024] = {};
     int8_t txBusyPeerIdx[1024] = {};
-    uint8_t txBusyLevel[1024] = {}, txBusyEnqInF[1024] = {}, txBusyAwdlAfPeer[1024][6] = {};
+    uint8_t txBusyLevel[1024] = {}, txBusyEnqInF[1024] = {}, txBusyEnqCh[1024] = {}, txBusyAwdlAfPeer[1024][6] = {};
     uint16_t txBusyEnqRemMs[1024] = {};
     uint32_t txBusyAt[1024] = {}, txBusyEnqRocId[1024] = {}, txBusyEnqRocAge[1024] = {};
     uint32_t txPackets = 0, txStall = 0, txDrop = 0, txRingFull = 0, txFreeEvents = 0, txFreed = 0,
@@ -732,6 +733,22 @@ private:
     bool awdlRaFixedDirty = false;
     int16_t awdlRaFixedRc = 0;
     bool awdlFollowPeerCh = true;     // 144: follow peer schedCh across home/149/RTG channels for low-latency AWDL
+    bool awdlCongestGuard = true;     // 146: adaptive congestion guard (release fixed MCS8, raise retries & slot guard)
+    bool awdlCongestActive = false;
+    uint8_t awdlCongestBadWins = 0, awdlCongestCleanWins = 0;
+    uint32_t awdlCongestCount = 0, awdlCongestUntil = 0;
+    uint32_t awdlWdLastFail = 0, awdlWdLastTxTo = 0;
+    uint8_t awdlEffRaFixed() const {
+        return (awdlCongestActive && awdlRaFixed == 2u && awdlDataFixedRate == 0u) ? 0u : awdlRaFixed;
+    }
+    uint8_t awdlEffDataRetries() const {
+        uint8_t base = awdlDataRetries ? awdlDataRetries : 15u;
+        return (awdlCongestActive && base < 14u) ? 14u : base;
+    }
+    uint32_t awdlEffSlotGuardUs() const {
+        uint32_t base = awdlSlotGuardUs;
+        return (awdlCongestActive && base > 0u && base < 6500u) ? 6500u : base;
+    }
     // T4/T5/T7 telemetry & watchdog state
     uint16_t awdlTxsHistMask = 0;
     uint8_t awdlTxsHistIdx = 0, awdlTxsHistCount = 0;
@@ -741,8 +758,8 @@ private:
     uint32_t awdlBaToRing[4] = {};
     uint8_t awdlBaToIdx = 0, awdlCleanWindows = 0;
     char awdlLastLevelReason[32] = "init";
-    uint32_t awdlTxTimeoutCount = 0, awdlErrOn149 = 0, awdlErrOff149 = 0;
-    uint32_t awdlErrRocOff = 0, awdlErrPeerOff = 0, awdlErrLateEnq = 0, awdlErrMid149 = 0, awdlErrOther = 0;
+    uint32_t awdlTxTimeoutCount = 0, awdlTxFailTotal = 0, awdlErrOn149 = 0, awdlErrOff149 = 0;
+    uint32_t awdlErrRocOff = 0, awdlErrPeerOff = 0, awdlErrLateEnq = 0, awdlErrMid149 = 0, awdlErrHome = 0, awdlErrOther = 0;
     char awdlLastErrAttr[128] = {};
     uint32_t awdlLvlTxOk[7] = {}, awdlLvlTxFail[7] = {};
     bool awdlLastSlotGated = false;
