@@ -15,7 +15,7 @@
 - MT7925（`25G342`）各功能实测状态与局限：
   - 隔空投送（`awdl0`）：支持双向传输与非 149 主信道下 `80 MHz` 数据；`43a0df7`、`82bcbbe`、`e7bbc8f` 补齐了非 149 主信道下对 `ch 149` 的被动/广播时隙对齐及关联态 20 s 全信道扫描缓存。ch 153 主网 + iPhone 关 Wi-Fi 实测：热态 `0.60–1.80 s`，闲置 37 s 冷启 `2.68 s`（ch 161 反馈热态 `1.18–1.48 s`）。
   - Apple Watch 解锁：通过 ch 6 Assisted Discovery、RSSI 门控测距（`0xf1`/`0xf2`/`0xf3`）和 `AWDL_DATA_PATH_STATE_TLV`（`0x0c`）的 `Rangeable` / `Ranging Discovery` 位修补（`e4c995d`）实现；包括手表从 `I:0` 休眠唤醒在内，总解锁耗时 `1.86–3.86 s`（测距 `553–1111 ms`）。
-  - 随航（`llw0`）：使用 `WTLWirelessLlwIf` + TID 7 TX BA 与流信道隔离（`dbeacef`）。主网在 ch 149 时稳在 `60 Mbps` `RemoteBWE`、`0%` 丢包；主网在 ch 153 时实测 `0.00%` 丢包、`24–54 Mbps` `RemoteBWE`，但因 iPad 每 128 ms 跳去 ch 149，RTT 会周期性抖到 `18–22 ms`；主网在干扰较大的 ch 161（50% 跳频）仍可能卡顿。
+  - 随航（`llw0`）：使用 `WTLWirelessLlwIf` + TID 7 TX BA 与流信道隔离（`dbeacef`），并扩容 Skywalk 包池与发送队列（`3fc9f12`，联合贡献：[Game-5040](https://github.com/Game-5040)；`kPoolPackets 256->2048`、`kTxCapacity 128->512`、`kTxBatch 32->64`、`kTxPending 256->512`），加自适应拥塞保护与非 149 主信道 TX 归因修复（`e4e8e01`，`tune 146`，32 ms off-home 窗口 `txGuard 12->6 ms`）。Legion 同画面 20 s 高细节突发 A/B 实测：`256/128` 丢包 `5,960`、`FIR 58`、峰值 5 s 丢包率 `8.46%`、码率滚至 `43.54 Mbps`、编码耗时 `10.68 ms`、帧率掉至 `43.4 fps`；`2048/512` 丢包 `0`、`FIR 0`、丢包率 `0.00%`、码率 `18.65 Mbps`、编码耗时 `5.09 ms`、空口 `L6 = 37,927/0`。主网在 ch 149 时稳在 `60 Mbps` `RemoteBWE`、`0%` 丢包；主网在 ch 153 时实测 `0.00%` 丢包、`24-54 Mbps` `RemoteBWE`，因 iPad 每 128 ms 跳去 ch 149，RTT 仍周期性抖到 `18-22 ms`；主网在干扰较大的 ch 161（50% 跳频）仍可能卡顿。
   - 个人热点：支持 Tahoe 多 SSID 定向扫描与 13 字节 Apple Device IE（`00:17:f2:0b`，`9558b3b`）。
   - 连续互通相机：可正常连接，但视频画面质量仍较差。
 
@@ -62,6 +62,8 @@ WTLWireless 核心驱动 (MtkNet.cpp / MtkBa.cpp / MtkJoin.cpp)
 
 ## 近期改动
 
+- `3fc9f12`（联合贡献：[Game-5040](https://github.com/Game-5040)）：将 `WTLWirelessLlwIf` 的 Skywalk 包池与发送队列扩容（`kPoolPackets 256->2048`、`kTxCapacity 128->512`、`kTxBatch 32->64`、`kTxPending 256->512`），并用 `kTxPending` 替换硬编码的 `256` 上限，避免高码率随航 IDR 关键帧在进驱动前静默丢包（20 s A/B：丢包 `5,960 -> 0`、`FIR 58 -> 0`、峰值 5 s 丢包率 `8.46% -> 0.00%`、编码 `10.68 -> 5.09 ms`，空口 `L6 = 37,927/0`）。
+- `e4e8e01`：新增自适应拥塞保护（`tune 146`，拥塞时释放固定 MCS8 并拉高重试次数至 `14`、槽位保护至 `6500 us`），修复非 149 主信道 home TX 丢包归因（`awdlErrHome`、`awdlTxFailTotal`），并将 32 ms off-home 窗口 `txGuard` 从 `12 ms` 降至 `6 ms`。
 - `e4c995d`：将 Watch 解锁 TLV 修补目标从 `0x06` 更正为真正的 `AWDL_DATA_PATH_STATE_TLV`（`0x0c`），按可选字段偏移定位 `extflags` 并置位 `Ranging Discovery`（`0x0002`），同时在 ch 6 Assisted Discovery 阶段提前修补，解决手表 `I:0` 唤醒偶发 `Code=137` 超时。
 - `e7bbc8f`：关联且 AWDL 开启时缩短全信道扫描驻留（`25/45 ms` 对比 `60/120 ms`），并将匹配的全信道后台扫描缓存 20 s 返回（4.5 分钟窗口 `airportd` 均 `1.4–9.9 ms` 走缓存，新增全信道扫描 `0` 次）。
 - `82bcbbe`：将非 149 主信道的 `ch 149` 对齐与门控扩展到广播 PSF/MIF 与组播 mDNS，并增加峰值槽位短窗口前瞻（`maxPeakWaitUs`）。
