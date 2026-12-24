@@ -34,7 +34,8 @@ inline uint32_t wtbloffRscr(int b) { return (b ? 0x820f9000 : 0x820e9000) + 0x00
 constexpr uint32_t CHAN_NO_IR = 1u << 1, CHAN_RADAR = 1u << 3;   // cfg80211 ieee80211_channel_flags
 constexpr uint32_t DMA_CTL_LAST_SEC0 = 1u << 30;
 constexpr uint32_t SCAN_SETTLE_TICKS = 500, SCAN_TIMEOUT_TICKS = 20000, BSS_AGE_TICKS = 60000;
-constexpr int UNICMD_DEAD_AFTER = 3;           // consecutive command timeouts before the firmware counts as dead
+constexpr int UNICMD_DEAD_AFTER = 2;           // consecutive command timeouts before the firmware counts as dead
+constexpr int UNICMD_TIMEOUT_MS = 1800;
 
 inline uint32_t le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; }
 inline uint16_t le16(const uint8_t *p) { return (uint16_t)(p[1] << 8 | p[0]); }
@@ -109,7 +110,7 @@ int WTLWireless::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool qu
     bzero(msg + MCU_UNI_TXD_LEN, plen);                               // key material does not stay in the static buffer
     if (sent < 0) { uniCmdFails++; return -11; }
 
-    for (int t = 0; t < 3000; t++) {
+    for (int t = 0; t < UNICMD_TIMEOUT_MS; t++) {
         if (fwDead || stopping || quiesced) { uniCmdFails++; return -14; }
         pollRx();
         uint32_t len = 0;
@@ -141,10 +142,11 @@ int WTLWireless::uniCmd(uint8_t cid, const void *payload, uint32_t plen, bool qu
         rxUnmatched++;
     }
     lastTimeoutCid = cid;
+    uniCmdTimeoutTotal++;
     uniCmdFails++;
     if (++uniCmdTimeouts >= UNICMD_DEAD_AFTER && !fwDead) {
         fwDead = true;
-        step("fail: firmware unresponsive (3 command timeouts), machines stopped");
+        step("fail: firmware unresponsive (2 command timeouts), machines stopped");
     }
     return -12;
 }
@@ -155,8 +157,17 @@ void WTLWireless::noteEvent(const uint8_t *p, uint32_t len) {
     if (len < 44) { evShort++; return; }
     evCount[p[36]]++;
     if (p[36] == EVENT_SCAN_DONE) {
-        if (scanRunning) scanDone = true;
-        else if (awdlScanRunning) awdlScanDone = true;
+        bool hasSeq = (len >= 48 && p[44] != 0);
+        uint8_t tok = hasSeq ? p[44] : 0;
+        if (scanRunning) {
+            if (!hasSeq || tok == scanActiveSeq) scanDone = true;
+            else scanStaleSeq++;
+        } else if (awdlScanRunning) {
+            if (!hasSeq || tok == awdlScanActiveSeq) awdlScanDone = true;
+            else scanStaleSeq++;
+        } else {
+            scanStaleSeq++;
+        }
     }
     if (p[36] == 0x27 && len >= 55) {         // MCU_UNI_EVENT_ROC grant: TLV at 48 {tag, len, bss_idx, tokenid, status}
         if (p[52] == 1 || (p[53] & 0x80)) {
@@ -682,7 +693,7 @@ int WTLWireless::domainStage() {
 // One firmware scan of every channel in the domain (mt7925_mcu_hw_scan): wildcard SSID, active where allowed.
 // Results arrive as beacons / probe responses on the data ring (bssNote), the end as event SCAN_DONE.
 int WTLWireless::scanStart() {
-    if (awdlRocActive) awdlAbortNow(true);
+    if (awdlRocActive || awdlPromiscOn || awdlSnifferOn) awdlAbortNow(true);
     if (scanReqSsidLen > 0) {
         scanActiveSsidLen = scanReqSsidLen;
         memcpy(scanActiveSsid, scanReqSsid, scanActiveSsidLen);
@@ -829,9 +840,12 @@ void WTLWireless::scanService() {
             if (userScanPending) { userScanPending = false; userScanDoneAt = ticks; }
             if (feScanDone && fe.ctx) feScanDone(fe.ctx, (scanDoneAt || cancelFinish) ? 0 : -1, (uint32_t)nBss);
         }
-        if (cancelFinish && awdlOn &&
-            (awdlSocialCh == 6u || awdlDataActiveUntil != 0 || awdlUnicastActiveUntil != 0))
-            awdlNextDwellAt = ticks;
+        if (cancelFinish) {
+            scanCancelGuardUntil = ticks + (scanDone ? 4u : 40u);
+            if (awdlOn &&
+                (awdlSocialCh == 6u || awdlDataActiveUntil != 0 || awdlUnicastActiveUntil != 0))
+                awdlNextDwellAt = scanCancelGuardUntil;
+        }
         cmKick = true;
         return;
     }
@@ -858,6 +872,29 @@ void WTLWireless::scanService() {
                 return;
             }
             if (!scanDeferAt) scanDeferAt = ticks ? ticks : 1;
+            return;
+        }
+        if (awdlRocActive) {
+            if (!awdlRocAborting) {
+                if (awdlPromiscOn || awdlSnifferOn) {
+                    awdlSetRxFilter(false);
+                    awdlPromiscOn = false;
+                }
+                awdlAbRc = awdlRoc(false, awdlRocCh, 0);
+                awdlRocAborting = true;
+                awdlKeepPmForSwitch = false;
+                awdlRocEndAt = ticks + 6u;
+            }
+            return;
+        }
+        if (awdlPromiscOn || awdlSnifferOn) {
+            awdlSetRxFilter(false);
+            awdlPromiscOn = false;
+        }
+        if (awdlPmState != 0) {
+            if (linkUp && portOpen && !fwDead) sendNullPm(false);
+            awdlPmState = 0;
+            awdlKeepPmForSwitch = false;
             return;
         }
         scanDeferAt = 0;

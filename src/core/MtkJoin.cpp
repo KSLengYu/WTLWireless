@@ -640,7 +640,9 @@ void WTLWireless::sendAssoc() {
 // Start joining the cached BSS idx: copy it into tgt*, prepare the firmware records, ask for the channel
 bool WTLWireless::joinStart(int idx) {
     if (idx < 0 || idx >= nBss || fwDead || joinState != 0) return false;
-    if (awdlRocActive) awdlAbortNow(true);
+    if (awdlRocActive || awdlPromiscOn || awdlSnifferOn) awdlAbortNow(true);
+    awdlPmState = 0;
+    awdlKeepPmForSwitch = false;
     const MtkBss &b = bss[idx];
     memcpy(tgtBssid, b.bssid, 6);
     tgtCh = b.ch;
@@ -938,18 +940,35 @@ void WTLWireless::cmService() {
     cmNextAt = ticks + CM_PERIOD_TICKS;
     cmRuns++;
     if (scanRunning) return;
+    auto waitAwdlForJoin = [&]() -> bool {
+        if (!awdlRocActive) return false;
+        if (!awdlRocAborting) {
+            if (awdlPromiscOn || awdlSnifferOn) {
+                awdlSetRxFilter(false);
+                awdlPromiscOn = false;
+            }
+            awdlAbRc = awdlRoc(false, awdlRocCh, 0);
+            awdlRocAborting = true;
+            awdlKeepPmForSwitch = false;
+            awdlRocEndAt = ticks + 6u;
+        }
+        cmKick = true;
+        return true;
+    };
     if (joinState == 5) {
         // on the open fallback while a network is wanted: look for it after every scan, rescan every 30 s
         if (wantActive && onFallback) {
             if ((int32_t)(scanFinishedAt - cmLastPickAt) > 0) {
-                cmLastPickAt = ticks;
                 int idx = cmPick();
                 if (idx >= 0) {
+                    if (waitAwdlForJoin()) return;
+                    cmLastPickAt = ticks;
                     joinTeardown(REASON_LEAVING);
                     onFallback = false;
                     joinStart(idx);
                     return;
                 }
+                cmLastPickAt = ticks;
             }
             if (ticks - cmLastScanAt >= CM_ONFALLBACK_RESCAN_TICKS) scanWanted = true;
         }
@@ -963,6 +982,7 @@ void WTLWireless::cmService() {
     if (wantActive) {
         int idx = cmPick();
         if (idx >= 0) {
+            if (waitAwdlForJoin()) return;
             wantMissingSince = 0;
             if (rejoinPending) { rejoins++; rejoinPending = false; }
             onFallback = false;
@@ -991,6 +1011,7 @@ void WTLWireless::cmService() {
         }
         int idx = cmPickOpen();
         if (idx >= 0) {
+            if (waitAwdlForJoin()) return;
             if (rejoinPending) { rejoins++; rejoinPending = false; }
             onFallback = true;
             joinStart(idx);

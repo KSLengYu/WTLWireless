@@ -96,7 +96,8 @@ void WTLWireless::ringReset(MtkRing &r) {
     rawWrite(r.regs + 12, 0);           // dma_idx
     rawWrite(r.regs + 0, r.desc.iova);  // desc_base
     rawWrite(r.regs + 4, r.n);          // ring_size
-    r.head = r.tail = (uint16_t)rawRead(r.regs + 12);
+    uint32_t idx = rawRead(r.regs + 12);
+    r.head = r.tail = idx < r.n ? (uint16_t)idx : 0;
     r.skipPartial = false;
     if (r.rx) {
         // mt76_dma_rx_fill: hand ndesc - 1 buffers to the device
@@ -146,6 +147,7 @@ const uint8_t *WTLWireless::rxPoll(MtkRing &r, uint32_t *len) {
     if (!(ctrl & DMA_CTL_DMA_DONE))
         return nullptr;
     *len = (ctrl >> DMA_CTL_SD_LEN0_SHIFT) & 0x3fff;
+    if (*len > r.bufSize) *len = r.bufSize;
     rxCtrl = ctrl;
     return r.bufs.va + r.tail * r.bufSize;
 }
@@ -517,6 +519,16 @@ void WTLWireless::aspmOff() {
     setNum("MtkPcieLinkCtlAfter", pci->configRead16(cap + 0x10), 16);
 }
 
+void WTLWireless::aspmNote() {
+    aspmOn = false;
+    uint8_t cap = 0;
+    if (!pci->findPCICapability(kIOPCIPCIExpressCapability, &cap) || !cap) return;
+    uint16_t lc = pci->configRead16(cap + 0x10);
+    aspmOn = (lc & 0x3) != 0;
+    setNum("MtkPcieLinkCtl", lc, 16);
+    IOLog("WTLWireless: PCIe Link Control 0x%04x (ASPM L0s %s, L1 %s)\n", lc, (lc & 1) ? "on" : "off", (lc & 2) ? "on" : "off");
+}
+
 // PCIe function level reset, the last resort when WFSYS reset did not bring the chip back. Config space (BARs, MSI)
 // is saved and restored around it by IOPCIFamily, as for sleep. false when the card does not offer FLR.
 bool WTLWireless::pciFlr() {
@@ -534,6 +546,8 @@ bool WTLWireless::pciFlr() {
     pci->restoreDeviceState();
     pci->setMemoryEnable(true);
     pci->setBusMasterEnable(true);
+    if (aspmDisableWanted) aspmOff();
+    aspmNote();
     if (irqIndex >= 0) pci->enableInterrupt(irqIndex);
     attachFlr++;
     setNum("MtkFlr", attachFlr);
@@ -553,6 +567,8 @@ void WTLWireless::quiesce(const char *why) {
     awdlRocAborting = false;
     awdlRocGrantSeen = false;
     awdlPromiscOn = false;
+    awdlSnifferOn = false;
+    awdlPmState = 0;
     scanRunning = false;
     scanCancelWanted = false;
     scanCancelSent = false;
@@ -563,6 +579,7 @@ void WTLWireless::quiesce(const char *why) {
     if (irqIndex >= 0) pci->disableInterrupt(irqIndex);
     rawWrite(WFDMA0_HOST_INT_ENA, 0);
     rawWrite(PCIE_MAC_INT_ENABLE, 0);
+    (void)rawRead(PCIE_MAC_INT_ENABLE);
     int drv = drvOwn();
     rawWrite(WFDMA0_GLO_CFG, rawRead(WFDMA0_GLO_CFG) & ~(GLO_TX_DMA_EN | GLO_RX_DMA_EN));
     bool idle = pollMsec(WFDMA0_GLO_CFG, GLO_TX_DMA_BUSY | GLO_RX_DMA_BUSY, 0, 100, 1);

@@ -17,6 +17,9 @@ public:
     void write(uint32_t off, uint32_t val);
     // AP side: the harness asks for the join target, the model answers frames the driver sends
     uint32_t events = 0;
+    bool injectScanDone(uint8_t tok);
+    bool injectAwdlRocGrant(uint8_t tok, uint8_t status);
+    bool dropNextUniAck = false;
 
 private:
     static constexpr int NTX = 32, NRX = 16;

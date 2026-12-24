@@ -99,3 +99,22 @@ if [ "$t" != 0 ] || ! grep -q 'MtkConflict' "$OUT/trace.oldset.txt"; then
   echo "hwtrace: old kext set present: $t hardware events (want 0) or no MtkConflict" >&2; head -5 "$OUT/trace.oldset.txt" >&2; exit 1
 fi
 echo "hwtrace: older MtkWlan class present: no hardware access, MtkConflict published"
+
+# AWDL / scan / ASPM / fwDead stability checks (opt-in runs; default trace and MT7927 golden stay unchanged)
+"$B/hwtrace" "$OUT/trace.aspm-off.txt" --lnkctl 43 --props
+grep -q '^PCI cfgw16 0x90 0x0040$' "$OUT/trace.aspm-off.txt" || { echo "hwtrace: MT7925 default ASPM not cleared" >&2; exit 1; }
+grep -q '^PROP MtkPcieLinkCtl 64$' "$OUT/trace.aspm-off.txt" || { echo "hwtrace: MT7925 MtkPcieLinkCtl != 64 (0x0040)" >&2; exit 1; }
+"$B/hwtrace" "$OUT/trace.aspm-on.txt" --lnkctl 43 --bootarg mtkaspm=1 --props
+if grep -q '^PCI cfgw16 0x90' "$OUT/trace.aspm-on.txt"; then
+  echo "hwtrace: mtkaspm=1 unexpectedly cleared ASPM" >&2; exit 1
+fi
+grep -q '^PROP MtkPcieLinkCtl 67$' "$OUT/trace.aspm-on.txt" || { echo "hwtrace: mtkaspm=1 MtkPcieLinkCtl != 67 (0x0043)" >&2; exit 1; }
+echo "hwtrace: MT7925 ASPM off by default (0x43 -> 0x40), mtkaspm=1 keeps ASPM on"
+
+"$B/hwtrace" "$OUT/trace.awdl-stab.txt" --awdl-stability --props
+if grep -q '^UNEXPECTED\|^CRASH' "$OUT/trace.awdl-stab.txt" || [ "$(grep -c '^AWDL_STAB ' "$OUT/trace.awdl-stab.txt")" != 5 ]; then
+  echo "hwtrace: awdl-stability check failed" >&2
+  grep '^UNEXPECTED\|^CRASH\|^AWDL_STAB' "$OUT/trace.awdl-stab.txt" >&2 || true
+  exit 1
+fi
+grep '^AWDL_STAB ' "$OUT/trace.awdl-stab.txt" | sed 's/^/hwtrace: /'

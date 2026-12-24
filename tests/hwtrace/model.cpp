@@ -234,6 +234,9 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
     } else if (cid == 0x2d && tag == 1 && !(opt & 4)) {   // EFUSE_CTRL read: 32 data bytes at 44 + 48 (GUESS: all zero, HW_TYPE encap 0)
         body.assign(48 + 32, 0);
         mcuReply(0x01, seq, body, 44);
+    } else if (dropNextUniAck) {
+        dropNextUniAck = false;
+        return;
     } else {
         mcuReply(0x01, seq, body, 44);                 // GUESS: every other UNI command is accepted with a bare result event
     }
@@ -246,6 +249,23 @@ void Mt7925Model::mcuTx(const uint8_t *m, uint32_t len) {
         scanBeacons();
         mcuReply(0x0e, 0, std::vector<uint8_t>{}, 44);
     }
+}
+
+bool Mt7925Model::injectScanDone(uint8_t tok) {
+    std::vector<uint8_t> pkt(48, 0);
+    p32(pkt.data(), (7u << 27) | 48u);
+    pkt[36] = 0x0e;
+    pkt[44] = tok;
+    return rxInject((int)rxqMcu(), pkt.data(), (uint32_t)pkt.size());
+}
+
+bool Mt7925Model::injectAwdlRocGrant(uint8_t tok, uint8_t status) {
+    std::vector<uint8_t> ev(8, 0);
+    ev[4] = 1;
+    ev[5] = tok;
+    ev[6] = status;
+    mcuReply(0x27, 0, ev, 48);
+    return true;
 }
 
 // Beacon frame for the fake air: RXD 32 bytes, 24-byte header, fixed fields, elements

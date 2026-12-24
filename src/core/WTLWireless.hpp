@@ -114,6 +114,7 @@ private:
     bool pciFlr();
     bool wfsysReset();
     void aspmOff();
+    void aspmNote();
     void quiesce(const char *why);
     int reload(const char *why);
     int ringAlloc(MtkRing &r, bool rx, uint16_t idx, uint16_t n, uint32_t bufSize);
@@ -381,6 +382,7 @@ private:
     volatile uint8_t *mmio = nullptr;
     uint32_t mmioLen = 0;
     bool chipConfirmed = false;         // CHIPID matched the row: only then do quiesce and stop write to the chip
+    bool aspmOn = false, aspmDisableWanted = false;
     const MtkChip *chip = nullptr;      // set from the PCI device ID before the first register access
     uint32_t backupL1 = 0, backupL2 = 0;
     uint32_t badAccess = 0;
@@ -407,7 +409,8 @@ private:
     uint8_t scanSeq = 0;
     bool scanCancelWanted = false, scanCancelSent = false;
     uint32_t scanCancelAt = 0, scanCancels = 0;
-    uint8_t scanActiveSeq = 0;
+    uint32_t scanStaleSeq = 0, scanCancelGuardUntil = 0;
+    uint8_t scanActiveSeq = 0, awdlScanActiveSeq = 0;
     uint8_t scanReqSsid[32] = {}, scanReqSsidLen = 0, scanReqCh = 0;
     uint8_t scanActiveSsid[32] = {}, scanActiveSsidLen = 0, scanActiveCh = 0;
     uint8_t lastFullScanSsid[32] = {}, lastFullScanSsidLen = 0;
@@ -418,7 +421,7 @@ private:
     uint32_t userScanDoneAt = 0, firstScanDoneAt = 0;
     // firmware command health: uniCmd never runs inside the RX path, and a dead firmware stops the machines
     bool inDispatch = false, fwDead = false;
-    uint32_t uniCmdInDispatch = 0, uniCmdTimeouts = 0, uniCmdFails = 0;
+    uint32_t uniCmdInDispatch = 0, uniCmdTimeouts = 0, uniCmdTimeoutTotal = 0, uniCmdFails = 0;
     // firmware status of DEV_INFO, BSS_INFO and STA_REC answers: counted and published, the result is not acted on yet
     uint32_t uniCmdStatusSeen = 0, uniCmdStatusOdd = 0, uniCmdRefused = 0, uniCmdRefusedStatus = 0;
     uint8_t uniCmdRefusedCid = 0;
@@ -649,8 +652,8 @@ private:
     static constexpr uint8_t kAwdlMaxPeers = 14;
     static constexpr uint16_t kAwdlPeerBaseWcid = 2;   // wcids 2..15 (AP=1, AWDL_BMC=18, BMC=19)
     struct AwdlPeer {
-        bool used, active, pendingAdd, pendingDel;
-        uint8_t mac[6];
+        bool used, active, pendingAdd, pendingDel, pendingEvict;
+        uint8_t mac[6], evictMac[6];
         uint8_t ch;
         int8_t rssi;
         int staRc;

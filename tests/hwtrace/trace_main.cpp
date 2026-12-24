@@ -75,6 +75,165 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *, voi
 
 // --ops6: the v6 calls against the older ones, while joined. Extra lines, so never part of the compared trace.
 static bool g_ops6 = false;
+static bool g_awdlStab = false;
+
+static void checkAwdlStability(Core *d) {
+    // 1. Idle off-home AWDL ROC pacing & PSF non-bypass
+    const uint8_t awdlMac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    if (Core::opAwdlSetState(d, 1, awdlMac, 149) != 0 || !d->awdlOn || !d->awdlVifUp) {
+        hw_trace("UNEXPECTED awdl_stab setState");
+        return;
+    }
+    d->awdlDataActiveUntil = 0;
+    d->awdlUnicastActiveUntil = 0;
+    d->awdlRtgUntil = 0;
+    d->awdlLlwLastRxTick = 0;
+    d->awdlLlwLastTxTick = 0;
+    uint8_t psf[48] = {};
+    psf[0] = 0xd0;
+    memset(psf + 4, 0xff, 6);
+    memcpy(psf + 10, awdlMac, 6);
+    psf[24] = 0x7f; psf[25] = 0x00; psf[26] = 0x17; psf[27] = 0xf2; psf[28] = 0x08; psf[29] = 0x10; psf[30] = 0x00;
+    d->awdlNextDwellAt = d->ticks;
+    uint32_t roc0 = d->awdlRocCount;
+    for (int i = 0; i < 1000; i++) {
+        if (i % 110 == 0) Core::opAwdlTxAction(d, psf, sizeof(psf), 149);
+        d->lastInfraTrafficAt = d->ticks;
+        d->tick();
+    }
+    uint32_t idleRocs = d->awdlRocCount - roc0;
+    if (idleRocs == 0 || idleRocs > 6) hw_trace("UNEXPECTED awdl_stab idle_rocs %u (want 1..6)", idleRocs);
+    // Queue MIF (0x03) while idle off-ROC cooldown > 40 ms -> must wake immediately
+    d->awdlAbortNow(true);
+    d->awdlNextDwellAt = d->ticks + 180;
+    uint8_t mif[48] = {};
+    memcpy(mif, psf, sizeof(mif));
+    mif[30] = 0x03;
+    Core::opAwdlTxAction(d, mif, sizeof(mif), 149);
+    if ((int32_t)(d->awdlNextDwellAt - d->ticks) > 40)
+        hw_trace("UNEXPECTED awdl_stab mif_wake next=%u ticks=%u", d->awdlNextDwellAt, d->ticks);
+    // Clear MIF and activity windows for the remaining tests
+    d->awdlTxHead = d->awdlTxTail = 0;
+    d->awdlDataActiveUntil = 0;
+    d->awdlUnicastActiveUntil = 0;
+    hw_trace("AWDL_STAB idle_pacing ok rocs=%u", idleRocs);
+
+    // 2. Refused ROC immediate exit
+    d->awdlRocActive = true;
+    d->awdlRocAborting = false;
+    d->awdlRocGrantSeen = false;
+    d->awdlRocGrant = false;
+    d->awdlRocTok = 0x85;
+    d->awdlRocCh = 149;
+    d->awdlRocEndAt = d->ticks + 600;
+    g_model->injectAwdlRocGrant(0x85, 1);
+    d->tick();
+    if (d->awdlRocActive) hw_trace("UNEXPECTED awdl_stab refused_roc still active");
+    hw_trace("AWDL_STAB refused_roc ok");
+
+    // 3. Scan <-> AWDL ROC clean handoff & sequenced EVENT_SCAN_DONE
+    d->awdlRocActive = true;
+    d->awdlRocGrantSeen = true;
+    d->awdlRocAborting = false;
+    d->awdlRocCh = 149;
+    d->awdlRocTok = 0x86;
+    d->awdlRocStartAt = d->ticks;
+    d->awdlRocEndAt = d->ticks + 200;
+    d->awdlPromiscOn = true;
+    d->awdlSnifferOn = true;
+    d->awdlPmState = 2;
+    d->awdlDataActiveUntil = 0;
+    d->awdlUnicastActiveUntil = 0;
+    d->awdlRtgUntil = 0;
+    d->awdlLlwLastRxTick = 0;
+    d->awdlLlwLastTxTick = 0;
+    d->lastFullScanOkAt = 0;
+    d->scanRunning = false;
+    d->scanDone = false;
+    size_t mark = hw_trace_text().size();
+    d->coreScan();
+    tickUntil(d, 15, [&] { return d->scanRunning; });
+    std::string seg = hw_trace_text().substr(mark);
+    size_t pSnif = seg.find("MCU uni cid 0x24");
+    size_t pBand = seg.find("MCU uni cid 0x08");
+    size_t pRocAb = seg.find("MCU uni cid 0x27");
+    size_t pScan = seg.find("MCU uni cid 0x16");
+    if (pSnif == std::string::npos || pBand == std::string::npos || pRocAb == std::string::npos || pScan == std::string::npos ||
+        !(pSnif < pRocAb && pBand < pRocAb && pRocAb < pScan))
+        hw_trace("UNEXPECTED awdl_stab handoff order snif=%zu band=%zu rocab=%zu scan=%zu", pSnif, pBand, pRocAb, pScan);
+    if (d->awdlSnifferOn || d->awdlPromiscOn || d->awdlPmState != 0)
+        hw_trace("UNEXPECTED awdl_stab post_scan_state snif=%d prom=%d pm=%u", d->awdlSnifferOn, d->awdlPromiscOn, d->awdlPmState);
+    uint32_t dlen = 0;
+    while (d->rxPoll(d->rxMcu, &dlen)) d->rxRelease(d->rxMcu);
+    // Test sequenced EVENT_SCAN_DONE rejection/accept
+    d->scanRunning = true;
+    d->scanDone = false;
+    d->scanDoneAt = 0;
+    d->scanStartedAt = d->ticks;
+    d->scanActiveSeq = 0x85;
+    uint32_t stale0 = d->scanStaleSeq;
+    g_model->injectScanDone(0x84);
+    d->tick();
+    if (d->scanDone || d->scanStaleSeq != stale0 + 1)
+        hw_trace("UNEXPECTED awdl_stab stale_scan_done done=%d stale=%u/%u", d->scanDone, d->scanStaleSeq, stale0);
+    g_model->injectScanDone(0x85);
+    d->tick();
+    if (!d->scanDone) hw_trace("UNEXPECTED awdl_stab valid_scan_done rejected");
+    d->scanRunning = false;
+    d->scanDone = false;
+    d->scanDoneAt = 0;
+    d->scanWanted = false;
+    d->userScanPending = false;
+    hw_trace("AWDL_STAB handoff_and_seq ok stale=%u", d->scanStaleSeq);
+
+    // 4. Active peer eviction inside inDispatch
+    for (int i = 0; i < Core::kAwdlMaxPeers; i++) {
+        memset(&d->awdlPeers[i], 0, sizeof(d->awdlPeers[i]));
+        d->awdlPeers[i].used = true;
+        d->awdlPeers[i].active = true;
+        d->awdlPeers[i].wcid = (uint16_t)(Core::kAwdlPeerBaseWcid + i);
+        d->awdlPeers[i].lastSeen = (uint32_t)(100 + i);
+        d->awdlPeers[i].mac[0] = 0x02;
+        d->awdlPeers[i].mac[5] = (uint8_t)(0x10 + i);
+    }
+    const uint8_t oldMac0[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x10 };
+    const uint8_t newMac[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0xfe };
+    d->inDispatch = true;
+    d->noteAwdlPeer(newMac, true);
+    d->inDispatch = false;
+    if (!d->awdlPeers[0].pendingEvict || memcmp(d->awdlPeers[0].evictMac, oldMac0, 6) != 0)
+        hw_trace("UNEXPECTED awdl_stab evict_deferred flag=%d", d->awdlPeers[0].pendingEvict);
+    size_t evMark = hw_trace_text().size();
+    d->awdlEnsurePeers();
+    std::string evSeg = hw_trace_text().substr(evMark);
+    size_t s1 = evSeg.find("MCU uni cid 0x03");
+    size_t s2 = s1 == std::string::npos ? std::string::npos : evSeg.find("MCU uni cid 0x03", s1 + 1);
+    if (d->awdlPeers[0].pendingEvict || s1 == std::string::npos || s2 == std::string::npos)
+        hw_trace("UNEXPECTED awdl_stab evict_apply pending=%d s1=%zu s2=%zu", d->awdlPeers[0].pendingEvict, s1, s2);
+    hw_trace("AWDL_STAB peer_evict ok");
+
+    // 5. fwDead after 2 uniCmd timeouts + fast reload without ticks % 1000 wait + post-mortem cid + state cleanup
+    d->uniCmdTimeouts = 0;
+    d->fwDead = false;
+    uint8_t dummy[8] = {};
+    g_model->dropNextUniAck = true;
+    d->uniCmd(0x27, dummy, sizeof(dummy), false, nullptr, 0, nullptr);
+    if (d->fwDead) hw_trace("UNEXPECTED awdl_stab fwDead after 1 timeout");
+    g_model->dropNextUniAck = true;
+    d->uniCmd(0x27, dummy, sizeof(dummy), false, nullptr, 0, nullptr);
+    if (!d->fwDead || d->lastTimeoutCid != 0x27)
+        hw_trace("UNEXPECTED awdl_stab fwDead=%d cid=0x%02x after 2 timeouts", d->fwDead, d->lastTimeoutCid);
+    d->awdlSnifferOn = true;
+    d->awdlPmState = 2;
+    d->awdlRocActive = true;
+    d->ticks = 123;
+    d->stallService();
+    if (d->fwDead || d->awdlSnifferOn || d->awdlPmState != 0 || d->awdlRocActive)
+        hw_trace("UNEXPECTED awdl_stab fast_reload dead=%d snif=%d pm=%u roc=%d", d->fwDead, d->awdlSnifferOn, d->awdlPmState, d->awdlRocActive);
+    if (hw_trace_text().find("PROP MtkStallPostMortem firmware unresponsive | cid 0x27") == std::string::npos)
+        hw_trace("UNEXPECTED awdl_stab post_mortem missing cid 0x27");
+    hw_trace("AWDL_STAB fwdead_reload ok");
+}
 #ifdef MTK_CORE_API_V6
 static void checkOps6(Core *d) {
     const mtk_core_ops_v6 *o = &Core::kOpsV6;
@@ -128,6 +287,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--cov") && i + 1 < argc) covPath = argv[++i];
         else if (!strcmp(argv[i], "--props")) hw_set_props(true);
         else if (!strcmp(argv[i], "--ops6")) g_ops6 = true;
+        else if (!strcmp(argv[i], "--awdl-stability")) g_awdlStab = true;
         else if (!strcmp(argv[i], "--oldset")) g_hw_old_set = true;
         else if (!strcmp(argv[i], "--chip") && i + 1 < argc) g_hw_chip = (uint16_t)strtoul(argv[++i], nullptr, 16);
         else if (!strcmp(argv[i], "--chipid") && i + 1 < argc) g_hw_chipid_raw = (int)strtoul(argv[++i], nullptr, 16);
@@ -167,6 +327,7 @@ int main(int argc, char **argv) {
         tickUntil(d, 3000, [&] { return d->joinState == 5 || (d->joinState == 0 && d->joinFailures); });
         tickUntil(d, 50, [] { return false; });
         if (g_ops6) checkOps6(d);
+        if (g_awdlStab) checkAwdlStability(d);
 
         // 4. leave: deauth, STA_REC remove, BSS_INFO off
         hw_trace("PHASE disconnect");
