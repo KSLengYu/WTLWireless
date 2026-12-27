@@ -4,7 +4,9 @@
 
 在保持 `en1` 主网连接的前提下，为运行 macOS Tahoe 26（`25G332` / `25G342`）的 MediaTek MT7925 提供原生 `awdl0` 和低延迟 `llw0` 接口实验性支持（编译期由 `MTK_HAS_AWDL` 控制，运行期默认关闭，需在 `boot-args` 中传入 `mtkawdl=1` 开启），覆盖双向隔空投送、Apple Watch 解锁、随航、个人热点和连续互通相机。
 
-未传入 `mtkawdl=1` 或构建于不含 AWDL 头文件的 ABI（如 `24H32`、`25G241`、`25G416`）时，驱动保持 `core ops v6` 路径，非 AWDL Wi-Fi 行为与上游 `0.15.5` 一致。
+未传入 `mtkawdl=1` 或构建于不含 AWDL 头文件的 ABI（如 `24H32`、`25G241`、`25G416`）时，驱动保持 `core ops v6`，不创建 `awdl0` / `llw0`，也不分配 AWDL 队列（`awdlTxQ`、`awdlDataTxQ`、`awdlRxBa[].buf`），常规入网与扫描不会触发 AWDL ROC。关闭 AWDL 时仍会生效的核心改动包括：MT7925 默认关闭设备侧 PCIe ASPM（`mtkaspm=1` 保留开启）、Connac3 `PKT_TYPE_TXS` 16 字节头 / 48 字节步长解析、`stop()` / `quiesce()` 关机保护、MT7925 将 `rocBand` 写入 `BSS_INFO`，以及 `WTLWireless` 中其余 AWDL 控制字段。
+
+非 149 主信道深度空闲 ROC 降频（无 AWDL/LLW 流量 10 s 后冷却 `380/460 ms`、`UNI_ROC` 超时 `-12` 后退避 `1 s`）及 PR 17 审查回移目前仅通过主机测试与编译校验，尚未在实机复测。
 
 ## 启用方式与适用范围
 

@@ -612,7 +612,7 @@ private:
     }
     struct AwdlTxItem { uint32_t queuedAt; uint16_t len; uint8_t ch; uint8_t f[1600]; };
     static const uint32_t kAwdlTxQ = 64;
-    AwdlTxItem awdlTxQ[kAwdlTxQ] = {};
+    AwdlTxItem *awdlTxQ = nullptr;
     uint8_t awdlTxHead = 0, awdlTxTail = 0;
     static const uint32_t kAwdlDataTxQ = 1024;
     struct AwdlDataTxItem { uint32_t queuedAt; uint16_t len; uint8_t snap; uint8_t f[1514]; };

@@ -24,6 +24,7 @@ public:
     bool init() override;
     void free() override;
     void stop(IOService *provider) override;
+    void stopTimersSafely();
     void prepareForShutdown();
     void systemWillShutdown(IOOptionBits specifier) override;
     IOReturn enable(uint32_t options) override;
@@ -138,9 +139,8 @@ private:
     IOSkywalkPacket *pendingTx[512] = {};
     uint32_t pendingCount = 0;
     bool dpEnabled = false;
-    volatile bool stopping = false;
+    volatile bool stopping = false, shuttingDown = false;
     bool syncTraceDone = false;
-    void stopTimersSafely();
 
     uint8_t awdlMac[6] = {};
     uint32_t syncEnabled = 0;

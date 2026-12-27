@@ -37,6 +37,7 @@ public:
     bool init() override;
     void free() override;
     void stop(IOService *provider) override;
+    void stopTimersSafely();
     void prepareForShutdown();
     IOReturn enable(uint32_t options) override;
     IOReturn disable(uint32_t options) override;
@@ -219,9 +220,8 @@ private:
     uint32_t pendingCount = 0;
     uint32_t rxHead = 0, rxTail = 0;
     uint16_t headroom = 0;
-    void stopTimersSafely();
     bool bound = false, dpEnabled = false;
-    volatile bool stopping = false;
+    volatile bool stopping = false, shuttingDown = false;
     // flagged from the core gate, applied from the tick
     bool radioUp = false, linkDirty = false, txSpace = false, txPendingFull = false, scanDone = false, joinDone = false;
     uint64_t radioSpeed = 0;

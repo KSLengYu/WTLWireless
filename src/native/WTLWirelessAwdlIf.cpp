@@ -223,6 +223,7 @@ void WTLWirelessAwdlIf::stopTimersSafely() {
 }
 
 void WTLWirelessAwdlIf::prepareForShutdown() {
+    shuttingDown = true;
     stopTimersSafely();
 }
 
@@ -251,10 +252,9 @@ void WTLWirelessAwdlIf::destroyPoolAndQueues() {
 }
 
 void WTLWirelessAwdlIf::stop(IOService *provider) {
-    bool wasStopping = stopping;
     stopping = true;
     syncEnabled = 0;
-    if (!wasStopping) pushCoreAwdlState(false);
+    if (!shuttingDown) pushCoreAwdlState(false);
     if (rxLock) {
         IOLockLock(rxLock);
         pendingAfHead = pendingAfTail = 0;

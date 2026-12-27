@@ -118,3 +118,11 @@ if grep -q '^UNEXPECTED\|^CRASH' "$OUT/trace.awdl-stab.txt" || [ "$(grep -c '^AW
   exit 1
 fi
 grep '^AWDL_STAB ' "$OUT/trace.awdl-stab.txt" | sed 's/^/hwtrace: /'
+
+"$B/hwtrace" "$OUT/trace.awdl-review.txt" --awdl-review --props
+if grep -q '^UNEXPECTED\|^CRASH' "$OUT/trace.awdl-review.txt" || [ "$(grep -c '^AWDL_REVIEW ' "$OUT/trace.awdl-review.txt")" != 8 ]; then
+  echo "hwtrace: awdl-review check failed" >&2
+  grep '^UNEXPECTED\|^CRASH\|^AWDL_REVIEW' "$OUT/trace.awdl-review.txt" >&2 || true
+  exit 1
+fi
+grep '^AWDL_REVIEW ' "$OUT/trace.awdl-review.txt" | sed 's/^/hwtrace: /'

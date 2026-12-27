@@ -533,27 +533,33 @@ IOReturn WTLWirelessNative::createAwdlInterface(apple80211_virt_if_create_data *
 }
 #endif
 
-void WTLWirelessNative::quiesceFrontEnd() {
+void WTLWirelessNative::quiesceFrontEnd(bool shutdown) {
 #if MTK_HAS_AWDL
     if (llwIf) llwIf->prepareForShutdown();
-    if (awdlIf) awdlIf->prepareForShutdown();
+    if (awdlIf) {
+        if (shutdown) awdlIf->prepareForShutdown();
+        else awdlIf->stopTimersSafely();
+    }
 #endif
-    if (iface) iface->prepareForShutdown();
+    if (iface) {
+        if (shutdown) iface->prepareForShutdown();
+        else iface->stopTimersSafely();
+    }
 }
 
 void WTLWirelessNative::systemWillShutdown(IOOptionBits specifier) {
     if (specifier == kIOMessageSystemWillPowerOff || specifier == kIOMessageSystemWillRestart)
-        quiesceFrontEnd();
+        quiesceFrontEnd(true);
     super::systemWillShutdown(specifier);
 }
 
 bool WTLWirelessNative::willTerminate(IOService *provider, IOOptionBits options) {
-    quiesceFrontEnd();
+    quiesceFrontEnd(false);
     return super::willTerminate(provider, options);
 }
 
 void WTLWirelessNative::stop(IOService *provider) {
-    quiesceFrontEnd();
+    quiesceFrontEnd(false);
 #if MTK_HAS_AWDL
     dropLlwInterface();
     dropAwdlInterface();

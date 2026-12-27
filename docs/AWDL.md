@@ -4,7 +4,9 @@
 
 Experimental Apple Wireless Direct Link (`awdl0`) and low-latency Wi-Fi (`llw0`) support alongside active infrastructure Wi-Fi (`en1`) on macOS Tahoe 26 (`25G332` / `25G342`, gated at compile time by `MTK_HAS_AWDL=1` and disabled at runtime unless `mtkawdl=1` is passed in `boot-args`). It covers bidirectional AirDrop, Apple Watch Auto Unlock, Sidecar, Instant Hotspot, and Continuity Camera.
 
-When `mtkawdl=1` is not set (or on ABIs without AWDL headers such as `24H32`, `25G241`, and `25G416`), the controller stays on `core ops v6` and infrastructure Wi-Fi behaviour is unchanged.
+When `mtkawdl=1` is not set (or on ABIs without AWDL headers such as `24H32`, `25G241`, and `25G416`), the controller stays on `core ops v6`, no `awdl0` / `llw0` interface or AWDL queues (`awdlTxQ`, `awdlDataTxQ`, `awdlRxBa[].buf`) are allocated, and normal Wi-Fi joins and scans do not run AWDL ROC. Core changes that still apply with AWDL off: MT7925 device-side ASPM off by default (`mtkaspm=1` keeps it on), Connac3 16-byte header / 48-byte stride `PKT_TYPE_TXS` parsing, `stop()` / `quiesce()` shutdown guards, carrying `rocBand` into `BSS_INFO` on MT7925, and the remaining AWDL control fields in `WTLWireless`.
+
+Deep-idle off-home ROC pacing (`380/460 ms` cooldown after 10 s without AWDL/LLW traffic, `1 s` backoff on `UNI_ROC` timeout `-12`) and the PR 17 review backport are host/build verified only and not yet hardware-tested.
 
 ## Opt-in Boot-arg & Scope
 

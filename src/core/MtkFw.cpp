@@ -559,22 +559,24 @@ bool WTLWireless::pciFlr() {
 // leaves the firmware running and the DMA rings pointing at freed host memory; the next boot's patch download fails
 // (N-177, "W3 fail: patch download") and the card can drop off the bus until a cold power-off (I-081)
 void WTLWireless::quiesce(const char *why) {
+    if (quiesced || !pci || !mmio || !chipConfirmed) return;
+    quiesced = true;
     stopping = true;
     fwDead = true;
-    awdlOn = false;
-    awdlVifUp = false;
-    awdlRocActive = false;
-    awdlRocAborting = false;
-    awdlRocGrantSeen = false;
-    awdlPromiscOn = false;
-    awdlSnifferOn = false;
-    awdlPmState = 0;
     scanRunning = false;
     scanCancelWanted = false;
     scanCancelSent = false;
-    awdlScanRunning = false;
-    if (quiesced || !pci || !mmio || !chipConfirmed) return;
-    quiesced = true;
+    if (awdlOn || awdlVifUp || awdlRocActive || awdlPromiscOn || awdlSnifferOn || awdlPmState || awdlScanRunning) {
+        awdlOn = false;
+        awdlVifUp = false;
+        awdlRocActive = false;
+        awdlRocAborting = false;
+        awdlRocGrantSeen = false;
+        awdlPromiscOn = false;
+        awdlSnifferOn = false;
+        awdlPmState = 0;
+        awdlScanRunning = false;
+    }
     if (timer) timer->cancelTimeout();
     if (irqIndex >= 0) pci->disableInterrupt(irqIndex);
     rawWrite(WFDMA0_HOST_INT_ENA, 0);

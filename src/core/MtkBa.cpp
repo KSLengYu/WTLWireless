@@ -276,8 +276,9 @@ void WTLWireless::awdlBaAction(const uint8_t *f, uint32_t flen) {
         put16(r + 27, status);
         put16(r + 29, (uint16_t)((param & 0x2) | (tid << 2) | (win << 6)));
         put16(r + 31, timeout);
-        uint8_t curCh = (awdlRocActive || awdlScanRunning) ? awdlRocCh : (linkUp && tgtCh ? tgtCh : 149u);
-        uint8_t baCh = (curCh > 14 && awdlPeerHasCh(pIdx, curCh)) ? curCh : 149u;
+        uint8_t social5g = (awdlSocialCh == 44 || awdlSocialCh == 149) ? awdlSocialCh : 149u;
+        uint8_t curCh = (awdlRocActive || awdlScanRunning) ? awdlRocCh : (linkUp && tgtCh ? tgtCh : social5g);
+        uint8_t baCh = (curCh > 14 && (curCh == social5g || awdlPeerHasCh(pIdx, curCh))) ? curCh : social5g;
         opAwdlTxAction(this, r, sizeof(r), baCh);
     } else if (action == 1 && flen >= 33) {
         uint16_t status = le16(f + 27), param = le16(f + 29);
@@ -345,8 +346,9 @@ void WTLWireless::awdlTxBaRequest(int pIdx, uint8_t tid) {
     put16(r + 29, 0);
     ssn = (uint16_t)((lastSeq + 1) & SN_MASK);
     put16(r + 31, (uint16_t)(ssn << 4));
-    uint8_t curCh = (awdlRocActive || awdlScanRunning) ? awdlRocCh : (linkUp && tgtCh ? tgtCh : 149u);
-    uint8_t baCh = (curCh > 14 && awdlPeerHasCh(pIdx, curCh)) ? curCh : 149u;
+    uint8_t social5g = (awdlSocialCh == 44 || awdlSocialCh == 149) ? awdlSocialCh : 149u;
+    uint8_t curCh = (awdlRocActive || awdlScanRunning) ? awdlRocCh : (linkUp && tgtCh ? tgtCh : social5g);
+    uint8_t baCh = (curCh > 14 && (curCh == social5g || awdlPeerHasCh(pIdx, curCh))) ? curCh : social5g;
     opAwdlTxAction(this, r, sizeof(r), baCh);
     st = 1;
     reqs++;
@@ -476,7 +478,10 @@ bool WTLWireless::awdlRxBaReorder(const uint8_t peerMac[6], uint8_t tid, uint16_
     int idx = seqno % b.size;
     AwdlRxSlot &dst = b.buf[idx];
     if (dst.used) { awdlBaDup++; return true; }
-    if (plen > sizeof(dst.data)) plen = sizeof(dst.data);
+    if (plen > sizeof(dst.data)) {
+        awdlRxBaReleaseHead(slot);
+        return true;
+    }
     dst.used = 1;
     dst.amsdu = amsdu ? 1 : 0;
     dst.seq = seqno;
