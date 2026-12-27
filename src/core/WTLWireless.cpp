@@ -340,6 +340,10 @@ void WTLWireless::stop(IOService *provider) {
 }
 
 void WTLWireless::free() {
+    if (awdlTxQ) {
+        IOFree(awdlTxQ, sizeof(AwdlTxItem) * kAwdlTxQ);
+        awdlTxQ = nullptr;
+    }
     if (awdlDataTxQ) {
         IOFree(awdlDataTxQ, sizeof(AwdlDataTxItem) * kAwdlDataTxQ);
         awdlDataTxQ = nullptr;

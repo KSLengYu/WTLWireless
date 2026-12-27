@@ -237,6 +237,18 @@ void WTLWireless::rxBar(const uint8_t *f, uint32_t flen) {
 
 // ---------------------------------------------------------------- AWDL TID 0 block ack
 
+static uint8_t awdlPickBaCh(uint8_t socialCh, bool rocOrScan, uint8_t rocCh,
+                            bool linkUp, uint8_t tgtCh, bool schedPres, const uint8_t schedCh[16]) {
+    uint8_t social5g = (socialCh == 44 || socialCh == 149) ? socialCh : 149u;
+    uint8_t curCh = rocOrScan ? rocCh : (linkUp && tgtCh ? tgtCh : social5g);
+    bool peerHasCh = (curCh == social5g);
+    if (!peerHasCh && curCh > 14 && schedPres) {
+        for (int i = 0; i < 16; i++)
+            if (schedCh[i] == curCh) { peerHasCh = true; break; }
+    }
+    return peerHasCh ? curCh : social5g;
+}
+
 void WTLWireless::awdlBaAction(const uint8_t *f, uint32_t flen) {
     int pIdx = awdlPeerIndex(f + 10);
     if (pIdx < 0 || !awdlPeers[pIdx].active || awdlPeers[pIdx].staRc != 0) return;
@@ -272,7 +284,9 @@ void WTLWireless::awdlBaAction(const uint8_t *f, uint32_t flen) {
         put16(r + 27, status);
         put16(r + 29, (uint16_t)((param & 0x2) | (tid << 2) | (win << 6)));
         put16(r + 31, timeout);
-        opAwdlTxAction(this, r, sizeof(r), 149);
+        uint8_t baCh = awdlPickBaCh(awdlSocialCh, awdlRocActive || awdlScanRunning, awdlRocCh,
+                                    linkUp, tgtCh, ap.schedPres != 0, ap.schedCh);
+        opAwdlTxAction(this, r, sizeof(r), baCh);
     } else if (action == 1 && flen >= 33) {
         uint16_t status = le16(f + 27), param = le16(f + 29);
         if (ap.txBaState != 1 || f[26] != ap.txBaDialog) return;
@@ -312,7 +326,9 @@ void WTLWireless::awdlTxBaRequest(int pIdx) {
     put16(r + 29, 0);
     ap.txBaSsn = (uint16_t)((ap.lastTxsSeq + 1) & SN_MASK);
     put16(r + 31, (uint16_t)(ap.txBaSsn << 4));
-    opAwdlTxAction(this, r, sizeof(r), 149);
+    uint8_t baCh = awdlPickBaCh(awdlSocialCh, awdlRocActive || awdlScanRunning, awdlRocCh,
+                                linkUp, tgtCh, ap.schedPres != 0, ap.schedCh);
+    opAwdlTxAction(this, r, sizeof(r), baCh);
     ap.txBaState = 1;
     ap.txBaReqs++;
     ap.txBaNextTick = ticks + 2000;
@@ -380,7 +396,10 @@ bool WTLWireless::awdlRxBaReorder(const uint8_t peerMac[6], uint16_t seqno, cons
     int idx = seqno % awdlRxBaSize;
     AwdlRxSlot &dst = awdlRxReorderBuf[idx];
     if (dst.used) { awdlBaDup++; return true; }
-    if (plen > sizeof(dst.data)) plen = sizeof(dst.data);
+    if (plen > sizeof(dst.data)) {
+        releaseHead();
+        return true;
+    }
     dst.used = 1;
     dst.amsdu = amsdu ? 1 : 0;
     dst.seq = seqno;

@@ -511,7 +511,7 @@ int WTLWireless::roc(bool acquire) {
     if (acquire) {
         rocGrant = false;
         rocStatus = 0xff;
-        rocTok++;
+        rocTok = (uint8_t)((rocTok % 0x7fu) + 1u);   // stay in 1..0x7f; bit 7 (0x80..0xff) is reserved for AWDL ROC
         put16(t, 0);                            // UNI_ROC_ACQUIRE
         put16(t + 2, 24);
         t[4] = BSS_IDX;

@@ -4,7 +4,7 @@
 
 在保持 `en1` 主网正常连接与上网的前提下，为运行 macOS Tahoe 26（`25G332`）的 MediaTek MT7925 提供原生 `awdl0` 接口与高速双向隔空投送（AirDrop）实验性支持（编译期由 `MTK_HAS_AWDL` 控制，运行期**默认关闭**，需在 `boot-args` 中传入 `mtkawdl=1` 启用）。
 
-未传入 `mtkawdl=1` 或构建于不含 AWDL 头文件的 ABI（如 `24H32`、`25G241`、`25G416`）时，驱动保持 `core ops v6` 路径，非 AWDL Wi-Fi 行为与上游 `0.15.5` 一致。
+未传入 `mtkawdl=1` 或构建于不含 AWDL 头文件的 ABI（如 `24H32`、`25G241`、`25G416`）时，驱动保持 `core ops v6`，不创建 `awdl0`，也不分配 AWDL 队列（`awdlTxQ`、`awdlDataTxQ`、`awdlRxReorderBuf`），常规入网与扫描不会触发 AWDL ROC。关闭 AWDL 时仍会生效的核心改动包括：Connac3 `PKT_TYPE_TXS` 16 字节头 / 48 字节步长解析（待 #20 或 #29 合入后 rebase 去除）、`stop()` / `quiesce()` 关机保护（`stop()`、`systemWillShutdown()`、`txSend()` 中的 `stopping` / `fwDead` 检查）、MT7925 将 `rocBand` 写入 `BSS_INFO`，以及 `WTLWireless` 中其余 AWDL 控制字段。
 
 ## 启用方式与适用范围
 

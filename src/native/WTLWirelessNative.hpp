@@ -80,7 +80,7 @@ private:
     bool makeFaultReporter(IOService *owner);
     void startCapturePipes(IOService *owner);   // after the interface bound the core: CCDataPipe::start creates the notify timer
     bool makeInterface();
-    void quiesceFrontEnd();
+    void quiesceFrontEnd(bool shutdown);
     void dropInterface();
 #if MTK_HAS_AWDL
     void dropAwdlInterface();

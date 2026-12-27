@@ -99,3 +99,12 @@ if [ "$t" != 0 ] || ! grep -q 'MtkConflict' "$OUT/trace.oldset.txt"; then
   echo "hwtrace: old kext set present: $t hardware events (want 0) or no MtkConflict" >&2; head -5 "$OUT/trace.oldset.txt" >&2; exit 1
 fi
 echo "hwtrace: older MtkWlan class present: no hardware access, MtkConflict published"
+
+# PR #17 review regressions (opt-in run; default trace and MT7927 golden stay unchanged)
+"$B/hwtrace" "$OUT/trace.awdl-review.txt" --awdl-review
+if grep -q '^UNEXPECTED\|^CRASH' "$OUT/trace.awdl-review.txt" || [ "$(grep -c '^AWDL_REVIEW ' "$OUT/trace.awdl-review.txt")" != 6 ]; then
+  echo "hwtrace: awdl-review check failed" >&2
+  grep '^UNEXPECTED\|^CRASH\|^AWDL_REVIEW' "$OUT/trace.awdl-review.txt" >&2 || true
+  exit 1
+fi
+grep '^AWDL_REVIEW ' "$OUT/trace.awdl-review.txt" | sed 's/^/hwtrace: /'

@@ -4,7 +4,7 @@
 
 Experimental Apple Wireless Direct Link (`awdl0`) and bidirectional AirDrop support alongside active infrastructure Wi-Fi (`en1`) on macOS Tahoe 26 (`25G332`, gated at compile time by `MTK_HAS_AWDL=1` and disabled at runtime unless `mtkawdl=1` is passed in `boot-args`).
 
-When `mtkawdl=1` is **not** set (or on ABIs without AWDL headers such as `24H32`, `25G241`, and `25G416`), the controller stays on `core ops v6` and infrastructure Wi-Fi behaviour is unchanged.
+When `mtkawdl=1` is not set (or on ABIs without AWDL headers such as `24H32`, `25G241`, and `25G416`), the controller stays on `core ops v6`, no `awdl0` interface or AWDL queues (`awdlTxQ`, `awdlDataTxQ`, `awdlRxReorderBuf`) are allocated, and normal Wi-Fi joins and scans do not run AWDL ROC. Core changes that still apply with AWDL off: Connac3 16-byte header / 48-byte stride `PKT_TYPE_TXS` parsing (pending rebase once #20 or #29 lands), `stop()` / `quiesce()` shutdown guards (`stopping` and `fwDead` in `stop()`, `systemWillShutdown()`, and `txSend()`), carrying `rocBand` into `BSS_INFO` on MT7925, and the remaining AWDL control fields in `WTLWireless`.
 
 ## Opt-in Boot-arg & Scope
 

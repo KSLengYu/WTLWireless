@@ -75,6 +75,122 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void *, voi
 
 // --ops6: the v6 calls against the older ones, while joined. Extra lines, so never part of the compared trace.
 static bool g_ops6 = false;
+static bool g_awdlReview = false;
+
+static void checkAwdlReview(Core *d) {
+    // 1. rocTok wrap stays in 1..0x7f so grants are never routed to AWDL
+    d->coreDisconnect();
+    tickUntil(d, 20, [] { return false; });
+    d->rocTok = 127;
+    d->awdlRocGrants = 0;
+    mtk_join_params jp = {};
+    jp.version = MTK_USER_API_VERSION;
+    jp.key_type = MTK_KEY_NONE;
+    jp.ssid_len = (uint8_t)strlen("WTL-OPEN-5G");
+    memcpy(jp.ssid, "WTL-OPEN-5G", jp.ssid_len);
+    if (d->coreJoin(&jp) != 0) hw_trace("UNEXPECTED awdl_review coreJoin");
+    tickUntil(d, 3000, [&] { return d->joinState == 5 || (d->joinState == 0 && d->joinFailures); });
+    if (d->joinState != 5 || d->rocTok != 1 || !d->rocGrant || d->awdlRocGrants != 0)
+        hw_trace("UNEXPECTED awdl_review roctok state=%u tok=%u grant=%d awdl_grants=%u",
+                 d->joinState, d->rocTok, d->rocGrant, d->awdlRocGrants);
+    else
+        hw_trace("AWDL_REVIEW roctok_wrap ok");
+
+    // 2. rxFrame() rejects HDR_TRANS frames shorter than 14 bytes (10, 12, 13) with AWDL off and on
+    for (int mode = 0; mode < 2; mode++) {
+        d->awdlOn = (mode != 0);
+        for (uint32_t flen : { 10u, 12u, 13u }) {
+            uint8_t pkt[64] = {};
+            uint32_t total = 32u + flen;
+            pkt[0] = (uint8_t)total; pkt[1] = (uint8_t)(total >> 8);
+            pkt[8] = 1u << 7;   // RXD2 HDR_TRANS
+            d->rxCtrl = 1u << 30;
+            uint32_t bad0 = d->rxBad, tr0 = d->rxTrans;
+            d->rxFrame(pkt, total);
+            if (d->rxBad != bad0 + 1 || d->rxTrans != tr0)
+                hw_trace("UNEXPECTED awdl_review rx_short mode=%d flen=%u bad=%u/%u tr=%u/%u",
+                         mode, flen, d->rxBad, bad0, d->rxTrans, tr0);
+        }
+    }
+    d->awdlOn = false;
+    hw_trace("AWDL_REVIEW rx_short ok");
+
+    // Enable AWDL (allocates awdlTxQ and awdlDataTxQ on demand)
+    const uint8_t awdlMac[6] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    if (Core::opAwdlSetState(d, 1, awdlMac, 149) != 0 || !d->awdlTxQ || !d->awdlDataTxQ) {
+        hw_trace("UNEXPECTED awdl_review setState/alloc");
+        return;
+    }
+
+    // 3. awdlRxBaReorder() drops out-of-order A-MSDU > 1600 bytes instead of truncating
+    const uint8_t peer0[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x10 };
+    d->awdlRxBaStart(peer0, 2, 10, 64);
+    uint8_t bigPay[1700] = {};
+    uint32_t buf0 = d->awdlBaBuf;
+    bool handled = d->awdlRxBaReorder(peer0, 11, awdlMac, peer0, bigPay, sizeof(bigPay), true);
+    if (!handled || d->awdlRxBaN != 0 || d->awdlBaBuf != buf0)
+        hw_trace("UNEXPECTED awdl_review ba_oversize handled=%d n=%u buf=%u/%u",
+                 handled, d->awdlRxBaN, d->awdlBaBuf, buf0);
+    else
+        hw_trace("AWDL_REVIEW ba_oversize ok");
+    d->awdlRxBaStop();
+
+    // 4. noteAwdlPeer() double eviction inside inDispatch preserves original evictMac/evictTxBa
+    for (int i = 0; i < Core::kAwdlMaxPeers; i++) {
+        memset(&d->awdlPeers[i], 0, sizeof(d->awdlPeers[i]));
+        d->awdlPeers[i].used = true;
+        d->awdlPeers[i].active = true;
+        d->awdlPeers[i].wcid = (uint16_t)(Core::kAwdlPeerBaseWcid + i);
+        d->awdlPeers[i].lastSeen = (uint32_t)(100 + i);
+        d->awdlPeers[i].mac[0] = 0x02;
+        d->awdlPeers[i].mac[5] = (uint8_t)(0x10 + i);
+        if (i == 0) d->awdlPeers[i].txBaState = 2;
+    }
+    d->awdlRxBaStart(peer0, 2, 1, 64);
+    const uint8_t new1[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0xfe };
+    const uint8_t new2[6] = { 0x02, 0x00, 0x00, 0x00, 0x00, 0xfd };
+    d->inDispatch = true;
+    d->noteAwdlPeer(new1, true);
+    d->noteAwdlPeer(new2, true);
+    d->inDispatch = false;
+    if (d->awdlRxBaActive || !d->awdlPeers[0].pendingEvict || !d->awdlPeers[0].evictTxBa ||
+        memcmp(d->awdlPeers[0].evictMac, peer0, 6) != 0)
+        hw_trace("UNEXPECTED awdl_review evict_defer rxba=%d pe=%d txba=%d",
+                 d->awdlRxBaActive, d->awdlPeers[0].pendingEvict, d->awdlPeers[0].evictTxBa);
+    size_t evMark = hw_trace_text().size();
+    d->awdlEnsurePeers();
+    std::string evSeg = hw_trace_text().substr(evMark);
+    size_t s1 = evSeg.find("MCU uni cid 0x03");
+    size_t s2 = s1 == std::string::npos ? std::string::npos : evSeg.find("MCU uni cid 0x03", s1 + 1);
+    if (d->awdlPeers[0].pendingEvict || d->awdlPeers[0].evictTxBa || s1 == std::string::npos || s2 == std::string::npos)
+        hw_trace("UNEXPECTED awdl_review evict_apply pe=%d s1=%zu s2=%zu", d->awdlPeers[0].pendingEvict, s1, s2);
+    else
+        hw_trace("AWDL_REVIEW peer_evict ok");
+
+    // 5. ADDBA channel follows awdlSocialCh (44) and stays on 149 for 153/153/149 when home is ch 36
+    d->awdlTxHead = d->awdlTxTail = 0;
+    d->awdlPeers[0].hasTxsSeq = true;
+    d->awdlPeers[0].lastTxsSeq = 5;
+    d->awdlPeers[0].schedPres = 4;
+    for (int i = 0; i < 16; i++)
+        d->awdlPeers[0].schedCh[i] = (i % 3 == 2) ? 149 : 153;
+    d->awdlRocActive = false;
+    d->awdlScanRunning = false;
+    d->tgtCh = 36;
+    d->awdlSocialCh = 44;
+    d->awdlTxBaRequest(0);
+    uint8_t ch44 = (d->awdlTxHead != d->awdlTxTail) ? d->awdlTxQ[d->awdlTxTail].ch : 0;
+    d->awdlTxHead = d->awdlTxTail = 0;
+    d->awdlSocialCh = 149;
+    d->awdlTxBaRequest(0);
+    uint8_t ch149 = (d->awdlTxHead != d->awdlTxTail) ? d->awdlTxQ[d->awdlTxTail].ch : 0;
+    if (ch44 != 44 || ch149 != 149)
+        hw_trace("UNEXPECTED awdl_review addba_ch ch44=%u ch149=%u", ch44, ch149);
+    else
+        hw_trace("AWDL_REVIEW addba_ch ok");
+    d->awdlTxHead = d->awdlTxTail = 0;
+    Core::opAwdlSetState(d, 0, awdlMac, 149);
+}
 #ifdef MTK_CORE_API_V6
 static void checkOps6(Core *d) {
     const mtk_core_ops_v6 *o = &Core::kOpsV6;
@@ -128,6 +244,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--cov") && i + 1 < argc) covPath = argv[++i];
         else if (!strcmp(argv[i], "--props")) hw_set_props(true);
         else if (!strcmp(argv[i], "--ops6")) g_ops6 = true;
+        else if (!strcmp(argv[i], "--awdl-review")) g_awdlReview = true;
         else if (!strcmp(argv[i], "--oldset")) g_hw_old_set = true;
         else if (!strcmp(argv[i], "--chip") && i + 1 < argc) g_hw_chip = (uint16_t)strtoul(argv[++i], nullptr, 16);
         else if (!strcmp(argv[i], "--chipid") && i + 1 < argc) g_hw_chipid_raw = (int)strtoul(argv[++i], nullptr, 16);
@@ -167,6 +284,7 @@ int main(int argc, char **argv) {
         tickUntil(d, 3000, [&] { return d->joinState == 5 || (d->joinState == 0 && d->joinFailures); });
         tickUntil(d, 50, [] { return false; });
         if (g_ops6) checkOps6(d);
+        if (g_awdlReview) checkAwdlReview(d);
 
         // 4. leave: deauth, STA_REC remove, BSS_INFO off
         hw_trace("PHASE disconnect");
@@ -201,6 +319,17 @@ int main(int argc, char **argv) {
     // 8. restart: quiesce (driver own, DMA off, WFSYS reset), then stop
     hw_trace("PHASE shutdown");
     d->systemWillShutdown(kIOMessageSystemWillRestart);
+    if (g_awdlReview) {
+        d->scanRunning = true;
+        d->awdlOn = true;
+        d->quiesce("second");
+        if (!d->scanRunning || !d->awdlOn)
+            hw_trace("UNEXPECTED awdl_review quiesce_second scan=%d awdl=%d", d->scanRunning, d->awdlOn);
+        else
+            hw_trace("AWDL_REVIEW quiesce_second ok");
+        d->scanRunning = false;
+        d->awdlOn = false;
+    }
     hw_trace("PHASE stop");
     d->stop(pci);
 

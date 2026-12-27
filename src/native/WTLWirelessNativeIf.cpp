@@ -211,6 +211,7 @@ void WTLWirelessNativeIf::stopTimersSafely() {
 }
 
 void WTLWirelessNativeIf::prepareForShutdown() {
+    shuttingDown = true;
     stopTimersSafely();
     if (lock) {
         IOLockLock(lock);
@@ -226,7 +227,7 @@ void WTLWirelessNativeIf::unbindCore() {
     bound = false;
     IOLockUnlock(lock);
     if (was && ops && core) {
-        if (!stopping && coreLoop)
+        if (!shuttingDown && coreLoop)
             coreLoop->runAction(gatedSetMode, this, (void *)(uintptr_t)MTK_FE_ETHERNET, (void *)0);
         ops->v2.v1.set_callbacks(core, nullptr);
         nativeTrace(ctl, "dp:unbound");

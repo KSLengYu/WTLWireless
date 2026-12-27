@@ -573,7 +573,7 @@ private:
     uint32_t awdlRocStartAt = 0, awdlRocEndAt = 0, awdlRocDwell = 96, awdlNextDwellAt = 0, awdlDataActiveUntil = 0, awdlUnicastActiveUntil = 0, lastInfraTrafficAt = 0, awdlPmAt = 0;
     struct AwdlTxItem { uint32_t queuedAt; uint16_t len; uint8_t ch; uint8_t f[1600]; };
     static const uint32_t kAwdlTxQ = 64;
-    AwdlTxItem awdlTxQ[kAwdlTxQ] = {};
+    AwdlTxItem *awdlTxQ = nullptr;
     uint8_t awdlTxHead = 0, awdlTxTail = 0;
     static const uint32_t kAwdlDataTxQ = 1024;
     struct AwdlDataTxItem { uint32_t queuedAt; uint16_t len; uint8_t f[1514]; };
@@ -600,8 +600,8 @@ private:
     static constexpr uint8_t kAwdlMaxPeers = 14;
     static constexpr uint16_t kAwdlPeerBaseWcid = 2;   // wcids 2..15 (AP=1, AWDL_BMC=18, BMC=19)
     struct AwdlPeer {
-        bool used, active, pendingAdd, pendingDel;
-        uint8_t mac[6];
+        bool used, active, pendingAdd, pendingDel, pendingEvict, evictTxBa;
+        uint8_t mac[6], evictMac[6];
         uint8_t ch;
         int8_t rssi;
         int staRc;
