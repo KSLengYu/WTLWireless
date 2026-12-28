@@ -162,7 +162,7 @@ private:
     uint32_t syncParamsCount = 0;
     uint32_t syncParamsPeriod = 0;
     uint32_t syncParamsWindow = 0;
-    uint8_t chanSeqHdr[12] = {};            // bytes +0x04..+0x0f of apple80211_awdl_sync_channel_sequence
-    uint8_t chanSeqEntries[32 * 12] = {};   // up to 32 x 12-byte entries starting at +0x10
+    uint8_t chanSeqHdr[8] = {};             // bytes +0x04..+0x0b of apple80211_awdl_sync_channel_sequence (0x190 bytes)
+    uint8_t chanSeqEntries[32 * 12] = {};   // up to 32 x 12-byte apple80211_channel entries at +0x0c (+4 = channel)
     bool chanSeqValid = false;
 };

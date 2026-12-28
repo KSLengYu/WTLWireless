@@ -711,7 +711,7 @@ uint8_t WTLWirelessAwdlIf::pickSocialChannel() const {
         uint8_t unique = 0, nonZero = 0;
         uint8_t c6 = 0, c44 = 0, c149 = 0;
         for (uint8_t i = 0; i < len; i++) {
-            uint8_t c = chanSeqEntries[i * 12];
+            uint8_t c = chanSeqEntries[i * 12 + 4];
             if (!c) continue;
             nonZero++;
             if (c == 149) c149++;
@@ -1270,16 +1270,9 @@ IOReturn WTLWirelessAwdlIf::setAWDL_ELECTION_METRIC(apple80211_awdl_election_met
 IOReturn WTLWirelessAwdlIf::getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *d) {
     nativeCall(ctl, 'A', 516);
     if (!d) return kIOReturnBadArgument;
-    store<uint32_t>(d, 0, 1);
-    if (!chanSeqValid) {
-        bzero((uint8_t *)d + 4, 12);
-        return kIOReturnSuccess;
-    }
-    memcpy((uint8_t *)d + 4, chanSeqHdr, sizeof(chanSeqHdr));
-    uint8_t len = chanSeqHdr[1];
-    if (len > 32) len = 32;
-    if (len) memcpy((uint8_t *)d + 16, chanSeqEntries, len * 12u);
-    return kIOReturnSuccess;
+    // IO80211AWDLPeerManager::getAwdlChannelSequence handles kIOReturnUnsupported (0xe00002c7) by filling the 0x190-byte
+    // reply from its own live state and returning 0, avoiding stale FW/Family mismatch warnings across infra link drops.
+    return kIOReturnUnsupported;
 }
 
 IOReturn WTLWirelessAwdlIf::setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *d) {
@@ -1289,7 +1282,7 @@ IOReturn WTLWirelessAwdlIf::setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_
     uint8_t len = chanSeqHdr[1];            // +0x05 length
     if (len > 32) len = 32;
     chanSeqHdr[1] = len;
-    if (len) memcpy(chanSeqEntries, (const uint8_t *)d + 16, len * 12u);
+    if (len) memcpy(chanSeqEntries, (const uint8_t *)d + 12, len * 12u);
     chanSeqValid = true;
     if (syncEnabled) {
         uint8_t dom = pickSocialChannel();
@@ -1297,9 +1290,9 @@ IOReturn WTLWirelessAwdlIf::setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_
     }
     {
         char s[128];
-        int k = snprintf(s, sizeof(s), "enc %u len %u s2 %u s3 %u:", chanSeqHdr[0], len, chanSeqHdr[2], chanSeqHdr[3]);
+        int k = snprintf(s, sizeof(s), "enc %u len %u step %u fill %u:", chanSeqHdr[2], len, chanSeqHdr[3], chanSeqHdr[5]);
         for (uint8_t i = 0; i < len && i < 16 && k > 0 && (size_t)k + 5 < sizeof(s); i++)
-            k += snprintf(s + k, sizeof(s) - (size_t)k, " %u", chanSeqEntries[i * 12]);
+            k += snprintf(s + k, sizeof(s) - (size_t)k, " %u", chanSeqEntries[i * 12 + 4]);
         setProperty("MtkAwdlChanSeq", s);
     }
     return kIOReturnSuccess;

@@ -156,6 +156,7 @@ private:
     uint32_t beaconReports = 0;              // 0xaf events posted (the Family's missed-beacons check)
     uint8_t *lqmMsg = nullptr;               // 0x1dc bytes, the 0x27 link quality update posted with each beacon report
     uint32_t lqmTick = 0;
+    uint32_t lqmLastTxSent = 0, lqmLastTxDropped = 0, lqmLastRxDelivered = 0;
     bool tahoeEvents = mtkabi::kTahoeOnlyEventsDefault;   // post 0x27 / 0xaf (boot-arg mtknativelqm overrides)
     bool useCandidate = mtkabi::kTahoeOnlyEventsDefault;  // join the BSSID macOS picked (boot-arg mtknativecand overrides)
     bool wclReadyEnabled = mtkabi::kWclReadyDefault;     // see MtkAbiCompat.h (boot-arg mtkwclready overrides)

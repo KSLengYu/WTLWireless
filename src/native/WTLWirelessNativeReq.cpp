@@ -23,13 +23,15 @@ inline T load(const void *d, size_t off) { T v; memcpy(&v, (const uint8_t *)d + 
 // what Apple's getRSSI / getRATE return while not associated, and getCHANNEL while no current channel can be read
 const IOReturn kNotAssociated = (IOReturn)0xe0822403;
 const IOReturn kNoChannel = (IOReturn)0xe0822801;
-// boot-arg mtknativelqmsnr=1 (default off): adds a fixed noise floor, an SNR and per-chain RSSI bytes to the 0x27 link quality
-// snapshot. The offsets come from the AirportMtkWlan v2.1.1 release notes and are not verified by us. Read once, on first use.
+// boot-arg mtknativelqmsnr=0 disables: adds a fixed noise floor, SNR, and per-chain RSSI bytes to the 0x27 link quality
+// snapshot. 25G332 disassembly of WCLNetManager::handleLqmUpdate, WCLConfigManager::getNOISE, and
+// IO80211PeerManager::reportDataPathEvents verified +0x09..+0x10 and confirmed WCLConfigManager::getNOISE answers
+// APPLE80211_IOC_NOISE (0x11) from +0x0e/+0x10. Read once, on first use.
 const int32_t kLqmNoiseFloor = -95;                 // dBm, a fixed floor; the MT7925 noise is not read
 inline bool lqmNoiseSnrEnabled() {
     static int state = -1;
     if (state < 0) {
-        uint32_t on = 0;
+        uint32_t on = 1;
         PE_parse_boot_argn("mtknativelqmsnr", &on, sizeof(on));
         state = on ? 1 : 0;
     }
@@ -787,6 +789,9 @@ void WTLWirelessNativeIf::finishJoin(bool ok, const uint8_t bssid[6]) {
         nmEverJoined = true;
         linkDownPending = false;
         IOLockUnlock(lock);
+        lqmLastTxSent = txSent;
+        lqmLastTxDropped = txDropped;
+        lqmLastRxDelivered = rxDelivered;
         postLinkStatus(bssid, true, 0);
     }
     uint32_t assoc[2] = {ok ? 0u : 1u, 0};
@@ -865,9 +870,15 @@ void WTLWirelessNativeIf::serviceJoin() {
                 bzero(lqmMsg, kLqmSize);
                 lqmMsg[0] = 1;
                 store<int32_t>(lqmMsg, 4, found ? curBss->rssi : -60);
-                store<uint32_t>(lqmMsg, 0x14, lqmTick);                                // a counter that grows: +0x1c > +0x14
-                store<uint32_t>(lqmMsg, 0x1c, lqmTick + 1);
-                store<uint32_t>(lqmMsg, 0x24, rxDelivered ? rxDelivered : 1);           // frames received
+                uint32_t txOkDelta = txSent - lqmLastTxSent;
+                uint32_t txFailDelta = txDropped - lqmLastTxDropped;
+                uint32_t rxDelta = rxDelivered - lqmLastRxDelivered;
+                lqmLastTxSent = txSent;
+                lqmLastTxDropped = txDropped;
+                lqmLastRxDelivered = rxDelivered;
+                store<uint32_t>(lqmMsg, 0x14, txFailDelta);                             // txFail (per-interval delta)
+                store<uint32_t>(lqmMsg, 0x1c, txOkDelta + txFailDelta);                 // txFrames (per-interval delta)
+                store<uint32_t>(lqmMsg, 0x24, rxDelta);                                 // rxFrames (per-interval delta)
                 store<uint32_t>(lqmMsg, 0x28, perSecond);                               // beacons heard
                 lqmMsg[0x30] = 1;
                 lqmMsg[0x54] = 1;
