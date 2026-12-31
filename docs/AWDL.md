@@ -11,14 +11,14 @@ Deep-idle off-home ROC pacing (`380/460 ms` cooldown after 10 s without AWDL/LLW
 ## Opt-in Boot-arg & Scope
 
 - Add `mtkawdl=1` alongside `mtkfe=native mtknativeif=1` in `boot-args` to expose AWDL (`awdl0`, `role 6`) and LLW (`llw0`).
-- Optional boot-args: `mtkranging=0` disables Apple Watch ranging/Auto Unlock; `mtkrangingrssi=<dBm>` sets the RSSI gate (default `-60`).
+- Optional boot-args: `mtkranging=0` disables Apple Watch ranging/Auto Unlock; `mtkrangingrssi=<dBm>` sets the RSSI gate (default `-60`); `mtkaspm=1` keeps PCIe ASPM enabled on MT7925/MT7927 (default off, `mtkaspm=0` disables it).
 - On macOS Tahoe, pair with `BtLeDlFix.kext` / `BtRpaFix` for iOS-to-Mac BLE discovery (`sharingd` `Found BLE device`).
 - Current `IO80211VirtualInterface` / `IO80211AWDLProtocol` headers target `25G332` (`25G342` uses the same kernel ABI). Builds targeting `24H32`, `25G241`, or `25G416` compile with `MTK_HAS_AWDL=0` and keep request-slot stubs.
 - Feature status and limits on MT7925 (`25G342`):
   - AirDrop (`awdl0`): bidirectional, 80 MHz on home/non-149 data, passive and broadcast ch 149 slot alignment plus a 20 s associated-AWDL full-scan cache (`43a0df7`, `82bcbbe`, `e7bbc8f`). On ch 153 with iPhone Wi-Fi OFF: `0.60–1.80 s` warm, `2.68 s` cold after 37 s idle (`1.18–1.48 s` warm reported on ch 161).
   - Apple Watch Auto Unlock: ch 6 Assisted Discovery, RSSI-gated ranging (`0xf1`/`0xf2`/`0xf3`), and `AWDL_DATA_PATH_STATE_TLV` (`0x0c`) `Rangeable` + `Ranging Discovery` patching (`e4c995d`). `1.86–3.86 s` total (`553–1111 ms` ranging), including unassociated `I:0` wakeups.
   - Sidecar (`llw0`): `WTLWirelessLlwIf` + TID 7 TX BA + stream channel isolation (`dbeacef`), expanded Skywalk pool/TX queues (`3fc9f12`, co-authored by [Game-5040](https://github.com/Game-5040): `kPoolPackets 256->2048`, `kTxCapacity 128->512`, `kTxBatch 32->64`, `kTxPending 256->512`), and adaptive congestion guard + off-149 home TX attribution (`e4e8e01`, `tune 146`, locally verified only and not isolated-verified in real dense environments; 32 ms off-home `txGuard 12->6 ms`). In a 20 s high-detail burst A/B test on Legion, `256/128` lost `5,960` packets (`58` FIR, `8.46%` peak 5 s PLR, `43.54 Mbps`, `10.68 ms` encode, `43.4 fps`) vs `2048/512` at `0` lost (`0` FIR, `0.00%` PLR, `18.65 Mbps`, `5.09 ms` encode, air `L6 = 37,927/0`). Holds `60 Mbps` `RemoteBWE` and `0%` PLR on a ch 149 AP; on a ch 153 AP it measures `0.00%` PLR and `24-54 Mbps` `RemoteBWE` with `18-22 ms` RTT jitter every 128 ms when the iPad hops to ch 149; on noisy or 50%-hop ch 161 APs (or during fast window dragging) it can still stutter (not confirmed fixed).
-  - Instant Hotspot: Tahoe multi-SSID directed active scan plus the 13-byte Apple Device IE (`00:17:f2:0b`, `9558b3b`).
+  - Instant Hotspot: Tahoe directed active scan (picks the first non-empty SSID from a multi-SSID request) plus the 13-byte Apple Device IE (`00:17:f2:0b`, `9558b3b`).
   - Continuity Camera: connects; video quality is still rough.
 
 ## Four-Layer Architecture

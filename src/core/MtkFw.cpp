@@ -566,7 +566,7 @@ void WTLWireless::quiesce(const char *why) {
     scanRunning = false;
     scanCancelWanted = false;
     scanCancelSent = false;
-    if (awdlOn || awdlVifUp || awdlRocActive || awdlPromiscOn || awdlSnifferOn || awdlPmState || awdlScanRunning) {
+    if (awdlOn || awdlVifUp || awdlRocActive || awdlScanRunning || awdlSnifferOn || awdlPromiscOn || awdlPmState) {
         awdlOn = false;
         awdlVifUp = false;
         awdlRocActive = false;

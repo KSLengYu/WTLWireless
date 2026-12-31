@@ -436,9 +436,10 @@ void WTLWireless::awdlRxBaDisablePeer(const uint8_t peerMac[6], uint16_t wcid, b
     for (int i = 0; i < kAwdlRxBaSlots; i++) {
         if (!awdlRxBa[i].active) continue;
         if (awdlRxBa[i].wcid != wcid && memcmp(awdlRxBa[i].peer, peerMac, 6) != 0) continue;
+        uint16_t oldWcid = awdlRxBa[i].wcid;
         uint8_t t = awdlRxBa[i].tid;
         awdlRxBaStopSlot(i, flush);
-        staBaFor(1, wcid, 1, t, 0, 0, false, false);
+        if (oldWcid) staBaFor(1, oldWcid, 1, t, 0, 0, false, false);
     }
 }
 

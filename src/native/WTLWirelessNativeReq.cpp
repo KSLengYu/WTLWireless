@@ -1072,7 +1072,7 @@ void WTLWirelessNativeIf::serviceRanging() {
 
     if (!active || peerCount == 0 || polls < kRangingMinPolls) return;
 
-    WTLWirelessAwdlIf *awdl = ctl ? ctl->awdlInterface() : nullptr;
+    WTLWirelessAwdlIf *awdl = ctl ? ctl->retainAwdlInterface() : nullptr;
     int32_t thresh = ctl ? ctl->rangingRssiThreshold() : -60;
 
     bool fresh[kRangingMaxPeers] = {};
@@ -1084,6 +1084,7 @@ void WTLWirelessNativeIf::serviceRanging() {
         fresh[k] = awdl ? awdl->lookupPeerRssi(peers[k].mac, &rssi[k], &seenCh[k], &ageMs[k], kRangingMaxAgeMs) : false;
         if (!fresh[k] || (int32_t)rssi[k] < thresh) allPass = false;
     }
+    if (awdl) awdl->release();
 
     if (!allPass && polls < kRangingWaitPolls) return;
 

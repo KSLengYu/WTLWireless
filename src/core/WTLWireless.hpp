@@ -524,6 +524,7 @@ private:
     bool txBusyAwdl[1024] = {}, txBusyPeer149[1024] = {}, txBusyEnqNext149[1024] = {}, txBusyAwdlAf[1024] = {};
     bool txBusyEnqRoc[1024] = {};
     int8_t txBusyPeerIdx[1024] = {};
+    uint32_t txBusyPeerGen[1024] = {};
     uint8_t txBusyLevel[1024] = {}, txBusyEnqInF[1024] = {}, txBusyEnqCh[1024] = {}, txBusyAwdlAfPeer[1024][6] = {};
     uint16_t txBusyEnqRemMs[1024] = {};
     uint32_t txBusyAt[1024] = {}, txBusyEnqRocId[1024] = {}, txBusyEnqRocAge[1024] = {};
@@ -613,11 +614,51 @@ private:
     struct AwdlTxItem { uint32_t queuedAt; uint16_t len; uint8_t ch; uint8_t f[1600]; };
     static const uint32_t kAwdlTxQ = 64;
     AwdlTxItem *awdlTxQ = nullptr;
+    uint8_t awdlTxIdx[kAwdlTxQ] = {};
+    uint8_t awdlTxFree[kAwdlTxQ] = {};
+    uint8_t awdlTxFreeTop = 0;
+    bool awdlTxQInited = false;
     uint8_t awdlTxHead = 0, awdlTxTail = 0;
+    void awdlTxQReset() {
+        for (uint32_t i = 0; i < kAwdlTxQ; i++) {
+            awdlTxIdx[i] = (uint8_t)i;
+            awdlTxFree[i] = (uint8_t)(kAwdlTxQ - 1u - i);
+        }
+        awdlTxFreeTop = (uint8_t)kAwdlTxQ;
+        awdlTxHead = awdlTxTail = 0;
+        awdlTxQInited = true;
+    }
+    int awdlTxQAlloc() {
+        if (!awdlTxQInited) awdlTxQReset();
+        return awdlTxFreeTop ? (int)awdlTxFree[--awdlTxFreeTop] : -1;
+    }
+    void awdlTxQRelease(uint8_t slot) {
+        if (slot < kAwdlTxQ && awdlTxFreeTop < kAwdlTxQ) awdlTxFree[awdlTxFreeTop++] = slot;
+    }
     static const uint32_t kAwdlDataTxQ = 1024;
     struct AwdlDataTxItem { uint32_t queuedAt; uint16_t len; uint8_t snap; uint8_t f[1514]; };
     AwdlDataTxItem *awdlDataTxQ = nullptr;
+    uint16_t awdlDataTxIdx[kAwdlDataTxQ] = {};
+    uint16_t awdlDataFree[kAwdlDataTxQ] = {};
+    uint16_t awdlDataFreeTop = 0;
+    bool awdlDataQInited = false;
     uint16_t awdlDataTxHead = 0, awdlDataTxTail = 0;
+    void awdlDataQReset() {
+        for (uint32_t i = 0; i < kAwdlDataTxQ; i++) {
+            awdlDataTxIdx[i] = (uint16_t)i;
+            awdlDataFree[i] = (uint16_t)(kAwdlDataTxQ - 1u - i);
+        }
+        awdlDataFreeTop = (uint16_t)kAwdlDataTxQ;
+        awdlDataTxHead = awdlDataTxTail = 0;
+        awdlDataQInited = true;
+    }
+    int awdlDataQAlloc() {
+        if (!awdlDataQInited) awdlDataQReset();
+        return awdlDataFreeTop ? (int)awdlDataFree[--awdlDataFreeTop] : -1;
+    }
+    void awdlDataQRelease(uint16_t slot) {
+        if (slot < kAwdlDataTxQ && awdlDataFreeTop < kAwdlDataTxQ) awdlDataFree[awdlDataFreeTop++] = slot;
+    }
     bool awdlDataStalled = false;
     uint16_t awdlData80211Seq = 0, awdlDataSeq = 0;
     uint32_t awdlDataRxCount = 0, awdlDataTxCount = 0, awdlDataTxDrop = 0, awdlDataRxDup = 0, awdlDataPayDup = 0;
@@ -651,8 +692,10 @@ private:
     char awdlGrantHex[64] = {};
     static constexpr uint8_t kAwdlMaxPeers = 14;
     static constexpr uint16_t kAwdlPeerBaseWcid = 2;   // wcids 2..15 (AP=1, AWDL_BMC=18, BMC=19)
+    uint32_t awdlPeerGenSeq = 0;
     struct AwdlPeer {
-        bool used, active, pendingAdd, pendingDel, pendingEvict;
+        bool used, active, pendingAdd, pendingDel, pendingEvict, evictTxBa, evictTxBa7;
+        uint32_t gen;
         uint8_t mac[6], evictMac[6];
         uint8_t ch;
         int8_t rssi;

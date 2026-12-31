@@ -203,6 +203,9 @@ bool WTLWirelessNative::makeFaultReporter(IOService *owner) {
 bool WTLWirelessNative::start(IOService *provider) {
     nativeCallInit();
     nativeTrace(this, "ctl:start");
+#if MTK_HAS_AWDL
+    if (!ifLock) ifLock = IOLockAlloc();
+#endif
     uint32_t awdlFlag = 0;                                  // opt-in (boot-arg mtkawdl=1)
     PE_parse_boot_argn("mtkawdl", &awdlFlag, sizeof(awdlFlag));
     awdlEnabled = (MTK_HAS_AWDL && awdlFlag != 0);
@@ -419,11 +422,40 @@ void WTLWirelessNative::dropInterface() {
 }
 
 #if MTK_HAS_AWDL
+WTLWirelessAwdlIf *WTLWirelessNative::retainAwdlInterface() const {
+    if (!ifLock) return nullptr;
+    IOLockLock(ifLock);
+    WTLWirelessAwdlIf *a = awdlIf;
+    if (a) a->retain();
+    IOLockUnlock(ifLock);
+    return a;
+}
+
+WTLWirelessLlwIf *WTLWirelessNative::retainLlwInterface() const {
+    if (!ifLock) return nullptr;
+    IOLockLock(ifLock);
+    WTLWirelessLlwIf *l = llwIf;
+    if (l) l->retain();
+    IOLockUnlock(ifLock);
+    return l;
+}
+
 void WTLWirelessNative::dropLlwInterface() {
-    if (!llwIf) return;
-    WTLWirelessLlwIf *llw = llwIf;
-    llwIf = nullptr;
-    if (awdlIf) awdlIf->setCompanionLowLatencySkywalkInterface(nullptr);
+    WTLWirelessLlwIf *llw = nullptr;
+    if (ifLock) {
+        IOLockLock(ifLock);
+        llw = llwIf;
+        llwIf = nullptr;
+        IOLockUnlock(ifLock);
+    } else {
+        llw = llwIf;
+        llwIf = nullptr;
+    }
+    if (!llw) return;
+    if (WTLWirelessAwdlIf *awdl = retainAwdlInterface()) {
+        awdl->setCompanionLowLatencySkywalkInterface(nullptr);
+        awdl->release();
+    }
     llw->stop(this);
     llw->detach(this);
     llw->release();
@@ -431,9 +463,17 @@ void WTLWirelessNative::dropLlwInterface() {
 
 void WTLWirelessNative::dropAwdlInterface() {
     dropLlwInterface();
-    if (!awdlIf) return;
-    WTLWirelessAwdlIf *awdl = awdlIf;
-    awdlIf = nullptr;
+    WTLWirelessAwdlIf *awdl = nullptr;
+    if (ifLock) {
+        IOLockLock(ifLock);
+        awdl = awdlIf;
+        awdlIf = nullptr;
+        IOLockUnlock(ifLock);
+    } else {
+        awdl = awdlIf;
+        awdlIf = nullptr;
+    }
+    if (!awdl) return;
     awdl->stop(this);
     awdl->detach(this);
     awdl->release();
@@ -441,17 +481,36 @@ void WTLWirelessNative::dropAwdlInterface() {
 
 IOReturn WTLWirelessNative::createLlwInterface(WTLWirelessAwdlIf *parent, const uint8_t llwAddr[6], char bsdOut[16]) {
     if (!awdlEnabled || !parent || !llwAddr) return kIOReturnUnsupported;
-    if (llwIf) {
-        if (bsdOut) {
-            const char *bsd = llwIf->getBSDName();
-            bzero(bsdOut, 16);
-            strlcpy(bsdOut, (bsd && bsd[0]) ? bsd : "llw0", 16);
+    if (ifLock) {
+        IOLockLock(ifLock);
+        while (!llwIf && llwCreating)
+            IOLockSleep(ifLock, &llwCreating, THREAD_UNINT);
+        if (llwIf) {
+            WTLWirelessLlwIf *cur = llwIf;
+            cur->retain();
+            IOLockUnlock(ifLock);
+            if (bsdOut) {
+                const char *bsd = cur->getBSDName();
+                bzero(bsdOut, 16);
+                strlcpy(bsdOut, (bsd && bsd[0]) ? bsd : "llw0", 16);
+            }
+            cur->release();
+            return kIOReturnSuccess;
         }
-        return kIOReturnSuccess;
+        llwCreating = true;
+        IOLockUnlock(ifLock);
     }
+    auto doneCreating = [this]() {
+        if (!ifLock) return;
+        IOLockLock(ifLock);
+        llwCreating = false;
+        IOLockWakeup(ifLock, &llwCreating, false);
+        IOLockUnlock(ifLock);
+    };
     WTLWirelessLlwIf *llw = WTLWirelessLlwIf::withController(this, 9, 2, llwAddr);
     if (!llw) {
         nativeTrace(this, "llw:withController failed");
+        doneCreating();
         return kIOReturnNoMemory;
     }
     uint8_t block[0x130];
@@ -473,9 +532,36 @@ IOReturn WTLWirelessNative::createLlwInterface(WTLWirelessAwdlIf *parent, const 
         parent->setCompanionLowLatencySkywalkInterface(nullptr);
         llw->detach(this);
         llw->release();
+        doneCreating();
         return kIOReturnError;
     }
-    llwIf = llw;
+    WTLWirelessLlwIf *winner = llw;
+    if (ifLock) {
+        IOLockLock(ifLock);
+        if (llwIf) {
+            winner = llwIf;
+            winner->retain();
+        } else {
+            llwIf = llw;
+        }
+        llwCreating = false;
+        IOLockWakeup(ifLock, &llwCreating, false);
+        IOLockUnlock(ifLock);
+    } else {
+        llwIf = llw;
+    }
+    if (winner != llw) {
+        llw->stop(this);
+        llw->detach(this);
+        llw->release();
+        if (bsdOut) {
+            const char *bsd = winner->getBSDName();
+            bzero(bsdOut, 16);
+            strlcpy(bsdOut, (bsd && bsd[0]) ? bsd : "llw0", 16);
+        }
+        winner->release();
+        return kIOReturnSuccess;
+    }
     if (bsdOut) {
         const char *bsd = llw->getBSDName();
         bzero(bsdOut, 16);
@@ -493,10 +579,11 @@ IOReturn WTLWirelessNative::createAwdlInterface(apple80211_virt_if_create_data *
         nativeTrace(this, "awdl:create role=%u unsupported", role);
         return kIOReturnUnsupported;
     }
-    if (awdlIf) {
-        const char *bsd = awdlIf->getBSDName();
+    if (WTLWirelessAwdlIf *cur = retainAwdlInterface()) {
+        const char *bsd = cur->getBSDName();
         bzero((uint8_t *)data + 0x10, 16);
         strlcpy((char *)data + 0x10, (bsd && bsd[0]) ? bsd : "awdl0", 16);
+        cur->release();
         return 0x11;   // EEXIST, matching AppleBCMWLANCore::setVIRTUAL_IF_CREATE
     }
     WTLWirelessAwdlIf *awdl = WTLWirelessAwdlIf::withOptions(this, (const ether_addr *)((const uint8_t *)data + 0x04), "awdl");
@@ -524,7 +611,29 @@ IOReturn WTLWirelessNative::createAwdlInterface(apple80211_virt_if_create_data *
         awdl->release();
         return kIOReturnError;
     }
-    awdlIf = awdl;
+    WTLWirelessAwdlIf *winner = awdl;
+    if (ifLock) {
+        IOLockLock(ifLock);
+        if (awdlIf) {
+            winner = awdlIf;
+            winner->retain();
+        } else {
+            awdlIf = awdl;
+        }
+        IOLockUnlock(ifLock);
+    } else {
+        awdlIf = awdl;
+    }
+    if (winner != awdl) {
+        awdl->stop(this);
+        awdl->detach(this);
+        awdl->release();
+        const char *bsd = winner->getBSDName();
+        bzero((uint8_t *)data + 0x10, 16);
+        strlcpy((char *)data + 0x10, (bsd && bsd[0]) ? bsd : "awdl0", 16);
+        winner->release();
+        return 0x11;
+    }
     const char *bsd = awdl->getBSDName();
     bzero((uint8_t *)data + 0x10, 16);
     strlcpy((char *)data + 0x10, (bsd && bsd[0]) ? bsd : "awdl0", 16);
@@ -535,10 +644,15 @@ IOReturn WTLWirelessNative::createAwdlInterface(apple80211_virt_if_create_data *
 
 void WTLWirelessNative::quiesceFrontEnd(bool shutdown) {
 #if MTK_HAS_AWDL
-    if (llwIf) llwIf->prepareForShutdown();
-    if (awdlIf) {
-        if (shutdown) awdlIf->prepareForShutdown();
-        else awdlIf->stopTimersSafely();
+    if (WTLWirelessLlwIf *llw = retainLlwInterface()) {
+        if (shutdown) llw->prepareForShutdown();
+        else llw->stopTimersSafely();
+        llw->release();
+    }
+    if (WTLWirelessAwdlIf *awdl = retainAwdlInterface()) {
+        if (shutdown) awdl->prepareForShutdown();
+        else awdl->stopTimersSafely();
+        awdl->release();
     }
 #endif
     if (iface) {
@@ -572,6 +686,7 @@ void WTLWirelessNative::free() {
 #if MTK_HAS_AWDL
     dropLlwInterface();
     dropAwdlInterface();
+    if (ifLock) { IOLockFree(ifLock); ifLock = nullptr; }
 #endif
     dropInterface();
     rel(fault);       fault = nullptr;

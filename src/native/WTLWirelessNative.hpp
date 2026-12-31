@@ -73,6 +73,8 @@ public:
 #if MTK_HAS_AWDL
     WTLWirelessAwdlIf *awdlInterface() const { return awdlIf; }
     WTLWirelessLlwIf *llwInterface() const { return llwIf; }
+    WTLWirelessAwdlIf *retainAwdlInterface() const;
+    WTLWirelessLlwIf *retainLlwInterface() const;
     bool rangingAllowed() const { return rangingEnabled; }
     int32_t rangingRssiThreshold() const { return rangingRssiThresh; }
     bool rangingSessionActive() const { return __atomic_load_n(&rangingSessionOn, __ATOMIC_ACQUIRE); }
@@ -114,8 +116,10 @@ private:
     IO80211FaultReporter *fault = nullptr;
     WTLWirelessNativeIf *iface = nullptr;
 #if MTK_HAS_AWDL
+    IOLock *ifLock = nullptr;
     WTLWirelessAwdlIf *awdlIf = nullptr;
     WTLWirelessLlwIf *llwIf = nullptr;
+    bool llwCreating = false;
 #endif
     bool awdlEnabled = false;
     bool rangingEnabled = false;

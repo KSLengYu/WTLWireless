@@ -449,8 +449,14 @@ void WTLWirelessNativeIf::cbTxSpace(void *ctx) {
     IOLockUnlock(i->lock);
 #if MTK_HAS_AWDL
     if (i->ctl) {
-        if (WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface()) awdl->noteTxSpace();
-        if (WTLWirelessLlwIf *llw = i->ctl->llwInterface()) llw->noteTxSpace();
+        if (WTLWirelessAwdlIf *awdl = i->ctl->retainAwdlInterface()) {
+            awdl->noteTxSpace();
+            awdl->release();
+        }
+        if (WTLWirelessLlwIf *llw = i->ctl->retainLlwInterface()) {
+            llw->noteTxSpace();
+            llw->release();
+        }
     }
 #endif
 }
@@ -478,28 +484,34 @@ void WTLWirelessNativeIf::cbRxAction(void *ctx, const uint8_t sa[6], const uint8
                                      uint8_t channel, int8_t rssi) {
     WTLWirelessNativeIf *i = (WTLWirelessNativeIf *)ctx;
     if (!i || !i->ctl) return;
-    WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface();
-    if (awdl) awdl->enqueueRxAction(sa, body, bodyLen, channel, rssi);
+    if (WTLWirelessAwdlIf *awdl = i->ctl->retainAwdlInterface()) {
+        awdl->enqueueRxAction(sa, body, bodyLen, channel, rssi);
+        awdl->release();
+    }
 }
 
 void WTLWirelessNativeIf::cbRxAwdlData(void *ctx, const uint8_t *ethFrame, uint32_t len) {
     WTLWirelessNativeIf *i = (WTLWirelessNativeIf *)ctx;
     if (!i || !i->ctl) return;
-    if (WTLWirelessLlwIf *llw = i->ctl->llwInterface()) {
-        if (llw->wantsRxFrame(ethFrame, len)) {
-            llw->enqueueRx(ethFrame, len);
-            return;
-        }
+    if (WTLWirelessLlwIf *llw = i->ctl->retainLlwInterface()) {
+        bool taken = llw->wantsRxFrame(ethFrame, len);
+        if (taken) llw->enqueueRx(ethFrame, len);
+        llw->release();
+        if (taken) return;
     }
-    WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface();
-    if (awdl) awdl->enqueueRxData(ethFrame, len);
+    if (WTLWirelessAwdlIf *awdl = i->ctl->retainAwdlInterface()) {
+        awdl->enqueueRxData(ethFrame, len);
+        awdl->release();
+    }
 }
 
 void WTLWirelessNativeIf::cbAwdlAfStatus(void *ctx, const uint8_t peer[6], uint8_t status) {
     WTLWirelessNativeIf *i = (WTLWirelessNativeIf *)ctx;
     if (!i || !i->ctl || !peer) return;
-    WTLWirelessAwdlIf *awdl = i->ctl->awdlInterface();
-    if (awdl) awdl->enqueueAfStatus(peer, status);
+    if (WTLWirelessAwdlIf *awdl = i->ctl->retainAwdlInterface()) {
+        awdl->enqueueAfStatus(peer, status);
+        awdl->release();
+    }
 }
 #endif
 

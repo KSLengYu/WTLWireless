@@ -289,7 +289,7 @@ IOSkywalkPacketBufferPool *WTLWirelessAwdlIf::getRxPacketPool() { return pool; }
 uint8_t WTLWirelessAwdlIf::getNumTxQueues() { return kNumTx; }
 
 IOReturn WTLWirelessAwdlIf::enableDatapath() {
-    if (!txComp || !rxComp) return kIOReturnNotReady;
+    if (stopping || !awdlTimer || !txComp || !rxComp) return kIOReturnNotReady;
     if (dpEnabled) return kIOReturnSuccess;
     txComp->enable();
     rxComp->enable();
@@ -1478,18 +1478,17 @@ IOReturn WTLWirelessAwdlIf::setPEER_CACHE_CONTROL(apple80211_peer_cache_control 
     // Acknowledge add (0/6 -> 1) and delete (2 -> 3) via event 0x33 so IO80211P2PDataPathManager
     // marks the peer cached (+0x258) and unblocks unicast flow queues on awdl0.
     if (ctl && (op == 0 || op == 6 || op == 2)) {
-        if (op == 0 || op == 6) {
-            const uint8_t *peerMac = (const uint8_t *)d + 8;
-            IOService *prov = ctl->getProvider();
-            IOWorkLoop *cl = ctl->coreLoop();
-            if (prov && cl && !(peerMac[0] & 1) && (peerMac[0] | peerMac[1] | peerMac[2] | peerMac[3] | peerMac[4] | peerMac[5])) {
-                uint8_t macCopy[6];
-                memcpy(macCopy, peerMac, 6);
-                cl->runAction([](OSObject *, void *pArg, void *mArg, void *, void *) -> IOReturn {
-                    ((IOService *)pArg)->callPlatformFunction(MTK_CORE_AWDL_PEER, false, mArg, (void *)1u, nullptr, nullptr);
-                    return kIOReturnSuccess;
-                }, this, prov, macCopy, nullptr, nullptr);
-            }
+        const uint8_t *peerMac = (const uint8_t *)d + 8;
+        IOService *prov = ctl->getProvider();
+        IOWorkLoop *cl = ctl->coreLoop();
+        if (prov && cl && !(peerMac[0] & 1) && (peerMac[0] | peerMac[1] | peerMac[2] | peerMac[3] | peerMac[4] | peerMac[5])) {
+            uint8_t macCopy[6];
+            memcpy(macCopy, peerMac, 6);
+            void *addFlag = (op == 2) ? nullptr : (void *)1u;
+            cl->runAction([](OSObject *, void *pArg, void *mArg, void *aArg, void *) -> IOReturn {
+                ((IOService *)pArg)->callPlatformFunction(MTK_CORE_AWDL_PEER, false, mArg, aArg, nullptr, nullptr);
+                return kIOReturnSuccess;
+            }, this, prov, macCopy, addFlag, nullptr);
         }
         uint8_t msg[0x1d0];
         bzero(msg, sizeof(msg));

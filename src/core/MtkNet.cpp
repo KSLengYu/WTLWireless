@@ -90,6 +90,7 @@ void WTLWireless::txRelease(uint16_t slot) {
     txBusyEnqRoc[slot] = false;
     txBusyEnqCh[slot] = 0;
     txBusyPeerIdx[slot] = -1;
+    txBusyPeerGen[slot] = 0;
     if (txInFlight) txInFlight--;
 }
 
@@ -208,8 +209,10 @@ void WTLWireless::txFree(const uint8_t *p, uint32_t len) {
                         awdlTxFailTotal++;
                         (txBusyPeer149[id] ? awdlErrOn149 : awdlErrOff149)++;
                         int8_t pIdx = txBusyPeerIdx[id];
+                        bool peerMatch = pIdx >= 0 && pIdx < kAwdlMaxPeers &&
+                                         awdlPeers[pIdx].used && awdlPeers[pIdx].gen == txBusyPeerGen[id];
                         uint8_t curSl = 0; uint32_t curInto = 0, curRem = 0;
-                        bool hasSlot = pIdx >= 0 && awdlPeerSlotAt(pIdx, awdlG2NowUs(), curSl, curInto, curRem);
+                        bool hasSlot = peerMatch && awdlPeerSlotAt(pIdx, awdlG2NowUs(), curSl, curInto, curRem);
                         uint8_t enqCh = txBusyEnqCh[id];
                         bool homeTx = !txBusyEnqRoc[id] && linkUp && tgtCh > 14u && enqCh == tgtCh;
                         uint8_t expectCh = homeTx ? tgtCh : (enqCh ? enqCh : 149u);
@@ -340,7 +343,7 @@ void WTLWireless::rxFrame(const uint8_t *p, uint32_t len) {
     uint16_t fc = le16(f);
     uint8_t type = (fc >> 2) & 3, sub = (fc >> 4) & 0xf;
     if (type == 1) {                                                  // control: BlockAckReq from AP or AWDL peer
-        if (sub == 8 && flen >= 24) {
+        if (sub == 8 && flen >= 20) {
             if ((linkUp || joinState >= 3) && !memcmp(f + 4, mac, 6) && !memcmp(f + 10, tgtBssid, 6)) rxBar(f, flen);
             else if (awdlOn && !memcmp(f + 4, awdlMac, 6) && awdlRxBaIndex(f + 10, (uint8_t)(le16(f + 16) >> 12)) >= 0) awdlRxBar(f, flen);
             else if (rxDropOn) mtk_rxdrop_note(&rxDrop, MTK_RXDROP_CTRL_OTHER, f, flen);
@@ -1532,8 +1535,10 @@ IOReturn WTLWireless::gatedSetCallbacks(OSObject *owner, void *arg, void *, void
     self->feAwdlAfStatus = nullptr;
     self->awdlOn = false;
     self->awdlRocActive = false;
-    self->awdlTxHead = self->awdlTxTail = 0;
-    self->awdlDataTxHead = self->awdlDataTxTail = 0;
+    self->rxData.skipPartial = false;
+    self->rxWa.skipPartial = false;
+    self->awdlTxQReset();
+    self->awdlDataQReset();
     self->awdlDataStalled = false;
     self->feMode = MTK_FE_ETHERNET;             // a front end that leaves hands the joins back to the manager
     self->feModeFlags = 0;
@@ -2043,8 +2048,10 @@ int WTLWireless::opAwdlSetState(void *core, int enabled, const uint8_t mac[6], u
             self->awdlPromiscOn = false;
             self->awdlSnifferOn = false;
             self->awdlPmState = 0;
-            self->awdlTxHead = self->awdlTxTail = 0;
-            self->awdlDataTxHead = self->awdlDataTxTail = 0;
+            self->rxData.skipPartial = false;
+            self->rxWa.skipPartial = false;
+            self->awdlTxQReset();
+            self->awdlDataQReset();
             self->awdlDataStalled = false;
             return 0;
         }
@@ -2061,18 +2068,39 @@ int WTLWireless::opAwdlSetState(void *core, int enabled, const uint8_t mac[6], u
         if (self->scanRunning) self->scanCancelWanted = true;
     }
     if (on) {
-        if (!self->awdlTxQ)
+        if (!self->awdlTxQ) {
             self->awdlTxQ = (AwdlTxItem *)IOMalloc(sizeof(AwdlTxItem) * kAwdlTxQ);
-        if (!self->awdlDataTxQ)
+            if (!self->awdlTxQ) {
+                IOLog("WTLWireless: failed to allocate awdlTxQ (%zu bytes)\n",
+                      sizeof(AwdlTxItem) * kAwdlTxQ);
+                self->setProperty("MtkAwdlTxQAllocFail", true);
+                return -1;
+            }
+            self->awdlTxQReset();
+        }
+        if (!self->awdlDataTxQ) {
             self->awdlDataTxQ = (AwdlDataTxItem *)IOMalloc(sizeof(AwdlDataTxItem) * kAwdlDataTxQ);
+            if (!self->awdlDataTxQ) {
+                IOLog("WTLWireless: failed to allocate awdlDataTxQ (%zu bytes)\n",
+                      sizeof(AwdlDataTxItem) * kAwdlDataTxQ);
+                self->setProperty("MtkAwdlDataQAllocFail", true);
+                return -1;
+            }
+            self->awdlDataQReset();
+        } else if (!self->awdlDataQInited) {
+            self->awdlDataQReset();
+        }
+        if (!self->awdlTxQInited) self->awdlTxQReset();
         if (!self->awdlVifUp && !self->scanRunning && (self->joinState == 0 || self->joinState == 5))
             self->awdlDevInfo(true);
     } else {
         self->awdlAbortNow(true);
         self->awdlClearPeers(true);
         if (self->awdlVifUp) self->awdlDevInfo(false);
-        self->awdlTxHead = self->awdlTxTail = 0;
-        self->awdlDataTxHead = self->awdlDataTxTail = 0;
+        self->rxData.skipPartial = false;
+        self->rxWa.skipPartial = false;
+        self->awdlTxQReset();
+        self->awdlDataQReset();
         self->awdlDataStalled = false;
         self->awdlSyncConsecAlign = 0;
         self->awdlUnicastActiveUntil = 0;
@@ -2104,9 +2132,10 @@ int WTLWireless::opAwdlTxAction(void *core, const uint8_t *frame, uint32_t len, 
             self->awdlNextDwellAt = self->ticks;
     }
     // Coalesce stale periodic broadcast PSFs in-place so they cannot overflow awdlTxQ or evict MIF frames.
+    if (!self->awdlTxQInited) self->awdlTxQReset();
     if (!isBa && frame[24] == 0x7f && frame[30] == 0x00 && (frame[4] & 1)) {
         for (uint8_t idx = self->awdlTxTail; idx != self->awdlTxHead; idx = (uint8_t)((idx + 1) & (kAwdlTxQ - 1))) {
-            AwdlTxItem &cur = self->awdlTxQ[idx];
+            AwdlTxItem &cur = self->awdlTxQ[self->awdlTxIdx[idx]];
             if (cur.ch == channel && cur.len >= 40 && cur.f[24] == 0x7f && cur.f[30] == 0x00 && (cur.f[4] & 1)) {
                 cur.len = (uint16_t)len;
                 memcpy(cur.f, frame, len);
@@ -2116,14 +2145,21 @@ int WTLWireless::opAwdlTxAction(void *core, const uint8_t *frame, uint32_t len, 
     }
     uint8_t next = (uint8_t)((self->awdlTxHead + 1) & (kAwdlTxQ - 1));
     if (next == self->awdlTxTail) {
+        self->awdlTxQRelease(self->awdlTxIdx[self->awdlTxTail]);
         self->awdlTxTail = (uint8_t)((self->awdlTxTail + 1) & (kAwdlTxQ - 1));
         self->awdlTxDrop++;
     }
-    AwdlTxItem &item = self->awdlTxQ[self->awdlTxHead];
+    int slot = self->awdlTxQAlloc();
+    if (slot < 0) {
+        self->awdlTxDrop++;
+        return -1;
+    }
+    AwdlTxItem &item = self->awdlTxQ[slot];
     item.queuedAt = self->ticks;
     item.len = (uint16_t)len;
     item.ch = channel;
     memcpy(item.f, frame, len);
+    self->awdlTxIdx[self->awdlTxHead] = (uint8_t)slot;
     self->awdlTxHead = next;
     return 0;
 }
@@ -2149,11 +2185,17 @@ int WTLWireless::enqueueAwdlTxData(const uint8_t *ethFrame, uint32_t len, bool s
         awdlDataStalled = true;
         return MTK_TX_STALL;
     }
-    AwdlDataTxItem &item = awdlDataTxQ[awdlDataTxHead];
+    int slot = awdlDataQAlloc();
+    if (slot < 0) {
+        awdlDataStalled = true;
+        return MTK_TX_STALL;
+    }
+    AwdlDataTxItem &item = awdlDataTxQ[slot];
     item.queuedAt = ticks;
     item.len = (uint16_t)len;
     item.snap = snap ? 1 : 0;
     memcpy(item.f, ethFrame, len);
+    awdlDataTxIdx[awdlDataTxHead] = (uint16_t)slot;
     awdlDataTxHead = next;
     if (snap) awdlLlwLastTxTick = ticks ? ticks : 1u;
     if (!(ethFrame[0] & 1)) {
@@ -2561,9 +2603,11 @@ void WTLWireless::noteAwdlPeer(const uint8_t peerMac[6], bool add, uint8_t ch, i
         }
         idx = (freeIdx >= 0) ? freeIdx : oldest;
         uint8_t evictOldMac[6] = {};
-        bool evictDeferred = false;
+        bool evictDeferred = false, evictOldTxBa = false, evictOldTxBa7 = false;
         if (awdlPeers[idx].used && awdlPeers[idx].pendingEvict) {
             memcpy(evictOldMac, awdlPeers[idx].evictMac, 6);
+            evictOldTxBa = awdlPeers[idx].evictTxBa;
+            evictOldTxBa7 = awdlPeers[idx].evictTxBa7;
             evictDeferred = true;
         } else if (awdlPeers[idx].used && awdlPeers[idx].active) {
             if (!fwDead && !quiesced && !inDispatch) {
@@ -2580,17 +2624,22 @@ void WTLWireless::noteAwdlPeer(const uint8_t peerMac[6], bool add, uint8_t ch, i
                         awdlRxBaStopSlot(s, false);
                 }
                 memcpy(evictOldMac, awdlPeers[idx].mac, 6);
+                evictOldTxBa = (awdlPeers[idx].txBaState == 2);
+                evictOldTxBa7 = (awdlPeers[idx].txBa7State == 2);
                 evictDeferred = true;
             }
         }
         memset(&awdlPeers[idx], 0, sizeof(awdlPeers[idx]));
         awdlPeers[idx].used = true;
+        awdlPeers[idx].gen = ++awdlPeerGenSeq ? awdlPeerGenSeq : ++awdlPeerGenSeq;
         awdlPeers[idx].wcid = (uint16_t)(kAwdlPeerBaseWcid + idx);
         awdlPeers[idx].staRc = -1;
         memcpy(awdlPeers[idx].mac, peerMac, 6);
         awdlPeers[idx].pendingAdd = true;
         if (evictDeferred) {
             awdlPeers[idx].pendingEvict = true;
+            awdlPeers[idx].evictTxBa = evictOldTxBa;
+            awdlPeers[idx].evictTxBa7 = evictOldTxBa7;
             memcpy(awdlPeers[idx].evictMac, evictOldMac, 6);
         }
     }
@@ -2611,11 +2660,10 @@ void WTLWireless::awdlEnsurePeers() {
             if (ap.pendingEvict) {
                 ap.pendingEvict = false;
                 awdlRxBaDisablePeer(ap.evictMac, ap.wcid, false);
-                staBaFor(1, ap.wcid, 1, 0, 0, 0, false, false);
-                staBaFor(1, ap.wcid, 1, 7, 0, 0, false, false);
-                staBaFor(1, ap.wcid, 1, 0, 0, 0, true, false);
-                staBaFor(1, ap.wcid, 1, 7, 0, 0, true, false);
+                if (ap.evictTxBa) staBaFor(1, ap.wcid, 1, 0, 0, 0, true, false);
+                if (ap.evictTxBa7) staBaFor(1, ap.wcid, 1, 7, 0, 0, true, false);
                 awdlStaRec(ap.wcid, ap.evictMac, false);
+                ap.evictTxBa = ap.evictTxBa7 = false;
             }
             if (ap.active) {
                 awdlRxBaDisablePeer(ap.mac, ap.wcid, false);
@@ -2631,11 +2679,10 @@ void WTLWireless::awdlEnsurePeers() {
             if (ap.pendingEvict) {
                 ap.pendingEvict = false;
                 awdlRxBaDisablePeer(ap.evictMac, ap.wcid, false);
-                staBaFor(1, ap.wcid, 1, 0, 0, 0, false, false);
-                staBaFor(1, ap.wcid, 1, 7, 0, 0, false, false);
-                staBaFor(1, ap.wcid, 1, 0, 0, 0, true, false);
-                staBaFor(1, ap.wcid, 1, 7, 0, 0, true, false);
+                if (ap.evictTxBa) staBaFor(1, ap.wcid, 1, 0, 0, 0, true, false);
+                if (ap.evictTxBa7) staBaFor(1, ap.wcid, 1, 7, 0, 0, true, false);
                 awdlStaRec(ap.wcid, ap.evictMac, false);
+                ap.evictTxBa = ap.evictTxBa7 = false;
             }
             bool newly = !ap.active;
             ap.pendingAdd = false;
@@ -2679,8 +2726,8 @@ void WTLWireless::awdlClearPeers(bool sendRemove) {
             } else if (ap.pendingEvict) {
                 staBaFor(1, ap.wcid, 1, 0, 0, 0, false, false);
                 staBaFor(1, ap.wcid, 1, 7, 0, 0, false, false);
-                staBaFor(1, ap.wcid, 1, 0, 0, 0, true, false);
-                staBaFor(1, ap.wcid, 1, 7, 0, 0, true, false);
+                if (ap.evictTxBa) staBaFor(1, ap.wcid, 1, 0, 0, 0, true, false);
+                if (ap.evictTxBa7) staBaFor(1, ap.wcid, 1, 7, 0, 0, true, false);
                 awdlStaRec(ap.wcid, ap.evictMac, false);
             }
         }
@@ -2690,12 +2737,26 @@ void WTLWireless::awdlClearPeers(bool sendRemove) {
             ap.active = false;
             ap.pendingDel = false;
             ap.pendingEvict = false;
+            ap.evictTxBa = false;
+            ap.evictTxBa7 = false;
             ap.pendingAdd = true;
             ap.pendingCap = (ap.schedHtLen >= 7 || ap.schedVhtLen >= 12);
             ap.capApplied = false;
             ap.qosOn = false;
             ap.txBaState = 0;
+            ap.txBaReqs = 0;
+            ap.txBaNextTick = 0;
             ap.txBa7State = 0;
+            ap.txBa7Reqs = 0;
+            ap.txBa7NextTick = 0;
+            ap.hasTxsSeq = false;
+            ap.hasLlwTxsSeq = false;
+            ap.lastTxsSeq = 0;
+            ap.lastLlwTxsSeq = 0;
+            ap.txUcCount = 0;
+            ap.txLlwCount = 0;
+            ap.txDataSeen = false;
+            ap.txLlwSeen = false;
         }
     }
 }
@@ -2926,6 +2987,7 @@ void WTLWireless::fillAwdlTxsSlotMeta(uint16_t qSlot, bool mc, int pIdx, uint8_t
     txBusyPeer149[qSlot] = peer149Now;
     txBusyEnqNext149[qSlot] = next149Now;
     txBusyPeerIdx[qSlot] = (!mc && pIdx >= 0 && pIdx < kAwdlMaxPeers) ? (int8_t)pIdx : (int8_t)-1;
+    txBusyPeerGen[qSlot] = (!mc && pIdx >= 0 && pIdx < kAwdlMaxPeers) ? awdlPeers[pIdx].gen : 0u;
     txBusyEnqRemMs[qSlot] = remMsNow;
     txBusyEnqInF[qSlot] = (uint8_t)(txInFlight < 255u ? txInFlight : 255u);
     txBusyEnqRocId[qSlot] = awdlRocCount;
@@ -3315,10 +3377,12 @@ void WTLWireless::awdlDrainData() {
     uint16_t w = awdlDataTxTail;
     for (uint16_t k = 0; k < n; k++) {
         uint16_t r = (uint16_t)((awdlDataTxTail + k) & (kAwdlDataTxQ - 1));
-        const AwdlDataTxItem &item = awdlDataTxQ[r];
+        uint16_t slot = awdlDataTxIdx[r];
+        const AwdlDataTxItem &item = awdlDataTxQ[slot];
         bool mc = (item.f[0] & 1) != 0;
         if (!mc && (uint32_t)(ticks - item.queuedAt) > 1800u) {
             awdlDataTxExpired++;
+            awdlDataQRelease(slot);
             freedData = true;
             continue;
         }
@@ -3364,6 +3428,7 @@ void WTLWireless::awdlDrainData() {
         bool nearEndCapHit = !mc && !next149 && awdlNearEndCap && txInFlight >= slotCap;
         if (!stalled && !offCh && !gated && !nearEndCapHit) {
             if (txAwdlDataFrame(item.f, item.len, item.snap != 0)) {
+                awdlDataQRelease(slot);
                 freedData = true;
                 continue;
             }
@@ -3371,7 +3436,7 @@ void WTLWireless::awdlDrainData() {
         } else if (gated) {
             awdlDataTxHeld++;
         }
-        if (w != r) awdlDataTxQ[w] = item;
+        if (w != r) awdlDataTxIdx[w] = slot;
         w = (uint16_t)((w + 1) & (kAwdlDataTxQ - 1));
     }
     awdlDataTxHead = w;
@@ -3495,10 +3560,12 @@ void WTLWireless::awdlDrainTx(uint8_t curCh, bool checkChannel) {
     bool psfChecked = false, psfHold = false;
     for (uint8_t k = 0; k < n; k++) {
         uint8_t r = (uint8_t)((awdlTxTail + k) & (kAwdlTxQ - 1));
-        const AwdlTxItem &item = awdlTxQ[r];
+        uint8_t slot = awdlTxIdx[r];
+        const AwdlTxItem &item = awdlTxQ[slot];
         if (item.len >= 40 && item.f[24] == 0x7f && (uint32_t)(ticks - item.queuedAt) > 1200u) {
             if (item.f[30] == 0x03 && !(item.f[4] & 1) && feAwdlAfStatus && fe.ctx)
                 feAwdlAfStatus(fe.ctx, item.f + 4, 0xdau);
+            awdlTxQRelease(slot);
             continue;
         }
         bool canTx = !stalled && (!checkChannel || !item.ch || item.ch == curCh);
@@ -3515,11 +3582,17 @@ void WTLWireless::awdlDrainTx(uint8_t curCh, bool checkChannel) {
         }
         if (canTx && !gated) {
             uint8_t rem = (uint8_t)(n - k + ((w - awdlTxTail) & (kAwdlTxQ - 1)));
-            if (rem > 2 && item.len >= 40 && item.f[24] == 0x7f && item.f[30] == 0x00) continue;
-            if (txAwdlFrame(item.f, item.len)) continue;
+            if (rem > 2 && item.len >= 40 && item.f[24] == 0x7f && item.f[30] == 0x00) {
+                awdlTxQRelease(slot);
+                continue;
+            }
+            if (txAwdlFrame(item.f, item.len)) {
+                awdlTxQRelease(slot);
+                continue;
+            }
             stalled = true;
         }
-        if (w != r) awdlTxQ[w] = item;
+        if (w != r) awdlTxIdx[w] = slot;
         w = (uint8_t)((w + 1) & (kAwdlTxQ - 1));
     }
     awdlTxHead = w;
@@ -3565,7 +3638,7 @@ void WTLWireless::awdlService() {
     if (hasData) {
         uint16_t n = (uint16_t)((awdlDataTxHead - awdlDataTxTail) & (kAwdlDataTxQ - 1));
         for (uint16_t k = 0; k < n; k++) {
-            const AwdlDataTxItem &item = awdlDataTxQ[(awdlDataTxTail + k) & (kAwdlDataTxQ - 1)];
+            const AwdlDataTxItem &item = awdlDataTxQ[awdlDataTxIdx[(awdlDataTxTail + k) & (kAwdlDataTxQ - 1)]];
             if (item.f[0] & 1) continue;
             int pIdx = awdlPeerIndex(item.f);
             if (pIdx >= 0 && awdlPeers[pIdx].schedPres && awdlPeers[pIdx].schedG2Valid &&
@@ -3577,7 +3650,7 @@ void WTLWireless::awdlService() {
     }
     if (ucPeer < 0 && awdlTxQ) {
         for (uint8_t idx = awdlTxTail; idx != awdlTxHead; idx = (uint8_t)((idx + 1) & (kAwdlTxQ - 1))) {
-            const AwdlTxItem &item = awdlTxQ[idx];
+            const AwdlTxItem &item = awdlTxQ[awdlTxIdx[idx]];
             if (item.len < 24 || (item.f[4] & 1)) continue;
             int pIdx = awdlPeerIndex(item.f + 4);
             if (pIdx >= 0 && awdlPeers[pIdx].schedPres && awdlPeers[pIdx].schedG2Valid &&
@@ -3650,10 +3723,10 @@ void WTLWireless::awdlService() {
     bool hasNonPsfTx = false;
     if (awdlTxQ) {
         for (uint8_t idx = awdlTxTail; idx != awdlTxHead; idx = (uint8_t)((idx + 1) & (kAwdlTxQ - 1))) {
-            const AwdlTxItem &item = awdlTxQ[idx];
+            const AwdlTxItem &item = awdlTxQ[awdlTxIdx[idx]];
             bool isBcastPsf = (item.f[4] & 1) && item.len >= 40 && item.f[24] == 0x7f && item.f[30] == 0x00;
             if (!isBcastPsf) { hasNonPsfTx = true; break; }
-        }
+    }
     }
     bool awdlIdleOffHome = linkUp && tgtCh > 14u && awdlSocialCh != 6u &&
                            !dataActive && !unicastActive && !llwStreamingNow && !rtgActive &&
@@ -3983,20 +4056,20 @@ void WTLWireless::awdlService() {
     bool hasUrgentAf = false;
     if (awdlTxQ) {
         for (uint8_t idx = awdlTxTail; idx != awdlTxHead; idx = (uint8_t)((idx + 1) & (kAwdlTxQ - 1))) {
-            const AwdlTxItem &item = awdlTxQ[idx];
+            const AwdlTxItem &item = awdlTxQ[awdlTxIdx[idx]];
             bool isBcastAwdlAf = (item.f[4] & 1) && item.len >= 40 && item.f[24] == 0x7f &&
                                  (item.f[30] == 0x00 || item.f[30] == 0x03);
             if ((!item.ch || item.ch == wantCh) && !isBcastAwdlAf) {
                 hasUrgentAf = true;
                 break;
-            }
+    }
         }
     }
     bool hasUcastData = false;
     if (hasData) {
         uint16_t dn = (uint16_t)((awdlDataTxHead - awdlDataTxTail) & (kAwdlDataTxQ - 1));
         for (uint16_t k = 0; k < dn; k++) {
-            const AwdlDataTxItem &item = awdlDataTxQ[(awdlDataTxTail + k) & (kAwdlDataTxQ - 1)];
+            const AwdlDataTxItem &item = awdlDataTxQ[awdlDataTxIdx[(awdlDataTxTail + k) & (kAwdlDataTxQ - 1)]];
             if (!(item.f[0] & 1)) { hasUcastData = true; break; }
         }
     }
@@ -4025,14 +4098,14 @@ void WTLWireless::awdlService() {
             bool hasMcastData = false;
             uint32_t minWaitUs = 0xffffffffu, matchSpanUs = 0;
             uint32_t g2Now = awdlG2NowUs();
-            uint32_t oldestDataAge = hasData ? (uint32_t)(ticks - awdlDataTxQ[awdlDataTxTail].queuedAt) : 0u;
+            uint32_t oldestDataAge = hasData ? (uint32_t)(ticks - awdlDataTxQ[awdlDataTxIdx[awdlDataTxTail]].queuedAt) : 0u;
             uint32_t syncCapMs = (wantCh != 149u && (llwStreamingNow || unicastActive || rtgActive) && awdlTuneDwell == 96u)
                                      ? activeDwell
                                      : 0u;
             if (hasData) {
                 uint16_t n = (uint16_t)((awdlDataTxHead - awdlDataTxTail) & (kAwdlDataTxQ - 1));
                 for (uint16_t k = 0; k < n; k++) {
-                    const AwdlDataTxItem &item = awdlDataTxQ[(awdlDataTxTail + k) & (kAwdlDataTxQ - 1)];
+                    const AwdlDataTxItem &item = awdlDataTxQ[awdlDataTxIdx[(awdlDataTxTail + k) & (kAwdlDataTxQ - 1)]];
                     if (item.f[0] & 1) { hasMcastData = true; continue; }
                     int pIdx = awdlPeerIndex(item.f);
                     uint32_t wUs = 0, sUs = 0;
@@ -4046,18 +4119,16 @@ void WTLWireless::awdlService() {
                                                   offHomeBcastAlign ? 150000u : 35000u);
             } else {
                 bool needBcastSync = false;
-                if (awdlTxQ) {
+    if (awdlTxQ) {
                     for (uint8_t idx = awdlTxTail; idx != awdlTxHead; idx = (uint8_t)((idx + 1) & (kAwdlTxQ - 1))) {
-                        const AwdlTxItem &item = awdlTxQ[idx];
+                        const AwdlTxItem &item = awdlTxQ[awdlTxIdx[idx]];
                         if (item.len >= 24 && !(item.f[4] & 1)) {
                             int pIdx = awdlPeerIndex(item.f + 4);
                             uint32_t wUs = 0, sUs = 0;
                             if (pIdx >= 0 && awdlPeerNextCh(pIdx, g2Now, wantCh, wUs, sUs, syncCapMs)) {
                                 foundSync = true;
                                 if (wUs < minWaitUs) { minWaitUs = wUs; matchSpanUs = sUs; }
-                            }
-                        } else {
-                            needBcastSync = true;
+    }
                         }
                     }
                 }

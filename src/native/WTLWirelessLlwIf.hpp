@@ -24,6 +24,7 @@ public:
     bool init() override;
     void free() override;
     void stop(IOService *provider) override;
+    void stopTimersSafely();
     void prepareForShutdown();
 
     IOReturn enable(uint32_t options) override;

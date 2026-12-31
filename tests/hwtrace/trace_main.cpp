@@ -179,11 +179,11 @@ static void checkAwdlReview(Core *d) {
     d->tgtCh = 36;
     d->awdlSocialCh = 44;
     d->awdlTxBaRequest(0, 0);
-    uint8_t ch44 = (d->awdlTxHead != d->awdlTxTail) ? d->awdlTxQ[d->awdlTxTail].ch : 0;
+    uint8_t ch44 = (d->awdlTxHead != d->awdlTxTail) ? d->awdlTxQ[d->awdlTxIdx[d->awdlTxTail]].ch : 0;
     d->awdlTxHead = d->awdlTxTail = 0;
     d->awdlSocialCh = 149;
     d->awdlTxBaRequest(0, 0);
-    uint8_t ch149 = (d->awdlTxHead != d->awdlTxTail) ? d->awdlTxQ[d->awdlTxTail].ch : 0;
+    uint8_t ch149 = (d->awdlTxHead != d->awdlTxTail) ? d->awdlTxQ[d->awdlTxIdx[d->awdlTxTail]].ch : 0;
     if (ch44 != 44 || ch149 != 149)
         hw_trace("UNEXPECTED awdl_review addba_ch ch44=%u ch149=%u", ch44, ch149);
     else

@@ -191,8 +191,8 @@ bool WTLWireless::start(IOService *provider) {
         setProperty("MtkChipOptIn", true);
     }
     uint32_t aspmArg = 0;
-    PE_parse_boot_argn("mtkaspm", &aspmArg, sizeof(aspmArg));
-    aspmDisableWanted = (chip->quirks & MTK_Q_ASPM_OFF) || (aspmArg == 0);
+    bool hasAspmArg = PE_parse_boot_argn("mtkaspm", &aspmArg, sizeof(aspmArg));
+    aspmDisableWanted = hasAspmArg ? (aspmArg == 0) : ((chip->quirks & MTK_Q_ASPM_OFF) || chip->id == 0x7925);
     if (aspmDisableWanted) aspmOff();
     aspmNote();
 

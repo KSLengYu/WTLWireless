@@ -116,9 +116,9 @@ bool WTLWirelessLlwIf::startWithInfo(WTLWirelessNative *controller, WTLWirelessA
     return true;
 }
 
-void WTLWirelessLlwIf::prepareForShutdown() {
-    stopping = true;
-    dpEnabled = false;
+void WTLWirelessLlwIf::stopTimersSafely() {
+    __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&dpEnabled, false, __ATOMIC_RELEASE);
     auto stopFn = [](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
         WTLWirelessLlwIf *self = static_cast<WTLWirelessLlwIf *>(owner);
         if (self->llwTimer) {
@@ -137,13 +137,16 @@ void WTLWirelessLlwIf::prepareForShutdown() {
     }
 }
 
+void WTLWirelessLlwIf::prepareForShutdown() {
+    stopTimersSafely();
+}
+
 void WTLWirelessLlwIf::destroyPoolAndQueues() {
-    prepareForShutdown();
+    stopTimersSafely();
     while (pendingCount && txComp) {
         if (txComp->enqueuePackets(pendingTx, 1, 0) != kIOReturnSuccess) break;
         memmove(pendingTx, pendingTx + 1, (--pendingCount) * sizeof(pendingTx[0]));
     }
-    if (rxRing) { IOFree(rxRing, sizeof(RxFrame) * kRxRing); rxRing = nullptr; }
     if (txBatch) { IOFree(txBatch, sizeof(TxItem) * kTxBatch); txBatch = nullptr; }
     IOSkywalkPacketQueue *all[kNumTx + 2];
     uint32_t n = 0;
@@ -171,6 +174,7 @@ void WTLWirelessLlwIf::stop(IOService *provider) {
 
 void WTLWirelessLlwIf::free() {
     destroyPoolAndQueues();
+    if (rxRing) { IOFree(rxRing, sizeof(RxFrame) * kRxRing); rxRing = nullptr; }
     if (rxLock) { IOLockFree(rxLock); rxLock = nullptr; }
     super_llw::free();
 }
@@ -215,12 +219,12 @@ IOReturn WTLWirelessLlwIf::processBSDCommand(__ifnet *netif, uint32_t command, v
 }
 
 IOReturn WTLWirelessLlwIf::enableDatapath() {
-    if (stopping || !llwTimer || !txComp || !rxComp) return kIOReturnNotReady;
-    if (dpEnabled) return kIOReturnSuccess;
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || !llwTimer || !txComp || !rxComp) return kIOReturnNotReady;
+    if (__atomic_load_n(&dpEnabled, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
     txComp->enable();
     rxComp->enable();
     for (uint32_t i = 0; i < kNumTx; i++) if (txSub[i]) txSub[i]->enable();
-    dpEnabled = true;
+    __atomic_store_n(&dpEnabled, true, __ATOMIC_RELEASE);
     setRunningState(true);
     llwTimer->setTimeoutMS(kTickMs);
     nativeTrace(ctl, "llw:dp enabled");
@@ -228,8 +232,8 @@ IOReturn WTLWirelessLlwIf::enableDatapath() {
 }
 
 IOReturn WTLWirelessLlwIf::disableDatapath() {
-    if (!dpEnabled) return kIOReturnSuccess;
-    dpEnabled = false;
+    if (!__atomic_load_n(&dpEnabled, __ATOMIC_ACQUIRE)) return kIOReturnSuccess;
+    __atomic_store_n(&dpEnabled, false, __ATOMIC_RELEASE);
     setRunningState(false);
     for (uint32_t i = 0; i < kNumTx; i++) if (txSub[i]) txSub[i]->disable();
     nativeTrace(ctl, "llw:dp disabled");
@@ -253,13 +257,14 @@ IOReturn WTLWirelessLlwIf::disable(uint32_t options) {
 void WTLWirelessLlwIf::setInterfaceEnable(bool enabled) {
     super_llw::setInterfaceEnable(enabled);
     if (enabled) {
-        enableDatapath();
-        setRunningState(true);
+        if (enableDatapath() == kIOReturnSuccess) {
+            setRunningState(true);
 #if defined(MTK_ABI_SEQUOIA)
-        setLinkState((IO80211LinkState)2, 1, false, 0);
+            setLinkState((IO80211LinkState)2, 1, false, 0);
 #else
-        setLinkState((IO80211LinkState)2, 1, false, 0, 0);
+            setLinkState((IO80211LinkState)2, 1, false, 0, 0);
 #endif
+        }
     } else {
         disableDatapath();
         setRunningState(false);
@@ -296,7 +301,7 @@ bool WTLWirelessLlwIf::ownsUdpPortLocked(uint16_t port) const {
 
 bool WTLWirelessLlwIf::wantsRxFrame(const uint8_t *f, uint32_t len) const {
     diagCbCalls++;
-    if (stopping || !dpEnabled || !f || len < 54) { diagNotDp++; return false; }
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || !__atomic_load_n(&dpEnabled, __ATOMIC_ACQUIRE) || !f || len < 54) { diagNotDp++; return false; }
     if (f[0] & 1) { diagNotUc++; return false; }                    // multicast/broadcast stays on awdl0
     if (llwRd16(f + 12) != 0x86dd) { diagNotV6++; return false; }   // IPv6 only
     if (f[22] == 0xfd || f[38] == 0xfd) { diagFdMatch++; return true; }
@@ -313,11 +318,16 @@ bool WTLWirelessLlwIf::wantsRxFrame(const uint8_t *f, uint32_t len) const {
 }
 
 void WTLWirelessLlwIf::enqueueRx(const uint8_t *ethFrame, uint32_t len) {
-    if (stopping || !dpEnabled || !rxLock || !rxRing || !ethFrame || len < 14 || len > sizeof(RxFrame::bytes)) {
+    if (!rxLock || !ethFrame || len < 14 || len > sizeof(RxFrame::bytes)) {
         rxDropped++;
         return;
     }
     IOLockLock(rxLock);
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE) || !__atomic_load_n(&dpEnabled, __ATOMIC_ACQUIRE) || !rxRing) {
+        rxDropped++;
+        IOLockUnlock(rxLock);
+        return;
+    }
     uint32_t next = (rxHead + 1) % kRxRing;
     if (next == rxTail) {
         rxDropped++;
@@ -332,9 +342,9 @@ void WTLWirelessLlwIf::enqueueRx(const uint8_t *ethFrame, uint32_t len) {
 }
 
 void WTLWirelessLlwIf::noteTxSpace() {
-    if (!rxLock || stopping) return;
+    if (!rxLock || __atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) return;
     IOLockLock(rxLock);
-    txSpace = true;
+    if (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) txSpace = true;
     IOLockUnlock(rxLock);
 }
 

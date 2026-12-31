@@ -11,14 +11,14 @@
 ## 启用方式与适用范围
 
 - 在原有 `boot-args`（`mtkfe=native mtknativeif=1`）基础上追加 `mtkawdl=1`，才会暴露 AWDL 能力并创建 `awdl0`（`role 6`）与 `llw0`。
-- 可选启动参数：`mtkranging=0` 关闭 Apple Watch 解锁测距；`mtkrangingrssi=<dBm>` 调整 RSSI 门限（默认 `-60`）。
+- 可选启动参数：`mtkranging=0` 关闭 Apple Watch 解锁测距；`mtkrangingrssi=<dBm>` 调整 RSSI 门限（默认 `-60`）；`mtkaspm=1` 在 MT7925/MT7927 上保留 PCIe ASPM 开启（默认关闭，`mtkaspm=0` 强制关闭）。
 - 在 macOS Tahoe 上需配合 `BtLeDlFix.kext` / `BtRpaFix`，iOS -> Mac 的蓝牙发现才会正常触发 `sharingd` `Found BLE device`。
 - 当前 `IO80211VirtualInterface` / `IO80211AWDLProtocol` 接口定义适配 `25G332`（`25G342` 共用同一内核 ABI，见 [abi/25G332/](../abi/25G332)）；针对 `24H32`、`25G241`、`25G416` 构建时以 `MTK_HAS_AWDL=0` 编译，保留槽位桩代码。
 - MT7925（`25G342`）各功能实测状态与局限：
   - 隔空投送（`awdl0`）：支持双向传输与非 149 主信道下 `80 MHz` 数据；`43a0df7`、`82bcbbe`、`e7bbc8f` 补齐了非 149 主信道下对 `ch 149` 的被动/广播时隙对齐及关联态 20 s 全信道扫描缓存。ch 153 主网 + iPhone 关 Wi-Fi 实测：热态 `0.60–1.80 s`，闲置 37 s 冷启 `2.68 s`（ch 161 反馈热态 `1.18–1.48 s`）。
   - Apple Watch 解锁：通过 ch 6 Assisted Discovery、RSSI 门控测距（`0xf1`/`0xf2`/`0xf3`）和 `AWDL_DATA_PATH_STATE_TLV`（`0x0c`）的 `Rangeable` / `Ranging Discovery` 位修补（`e4c995d`）实现；包括手表从 `I:0` 休眠唤醒在内，总解锁耗时 `1.86–3.86 s`（测距 `553–1111 ms`）。
   - 随航（`llw0`）：使用 `WTLWirelessLlwIf` + TID 7 TX BA 与流信道隔离（`dbeacef`），并扩容 Skywalk 包池与发送队列（`3fc9f12`，联合贡献：[Game-5040](https://github.com/Game-5040)；`kPoolPackets 256->2048`、`kTxCapacity 128->512`、`kTxBatch 32->64`、`kTxPending 256->512`），加自适应拥塞保护与非 149 主信道 TX 归因修复（`e4e8e01`，`tune 146`，仅本地验证，真实密集环境尚未隔离验证；32 ms off-home 窗口 `txGuard 12->6 ms`）。Legion 同画面 20 s 高细节突发 A/B 实测：`256/128` 丢包 `5,960`、`FIR 58`、峰值 5 s 丢包率 `8.46%`、码率滚至 `43.54 Mbps`、编码耗时 `10.68 ms`、帧率掉至 `43.4 fps`；`2048/512` 丢包 `0`、`FIR 0`、丢包率 `0.00%`、码率 `18.65 Mbps`、编码耗时 `5.09 ms`、空口 `L6 = 37,927/0`。主网在 ch 149 时稳在 `60 Mbps` `RemoteBWE`、`0%` 丢包；主网在 ch 153 时实测 `0.00%` 丢包、`24-54 Mbps` `RemoteBWE`，因 iPad 每 128 ms 跳去 ch 149，RTT 仍周期性抖到 `18-22 ms`；主网在干扰较大的 ch 161（50% 跳频）或无线随航快速拖动时仍可能卡顿（未确认完全修复）。
-  - 个人热点：支持 Tahoe 多 SSID 定向扫描与 13 字节 Apple Device IE（`00:17:f2:0b`，`9558b3b`）。
+  - 个人热点：支持 Tahoe 定向主动扫描（从多 SSID 请求中取首个非空 SSID）与 13 字节 Apple Device IE（`00:17:f2:0b`，`9558b3b`）。
   - 连续互通相机：可正常连接，但视频画面质量仍较差。
 
 ## 核心四层架构
