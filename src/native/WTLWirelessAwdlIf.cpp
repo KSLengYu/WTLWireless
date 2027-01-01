@@ -825,10 +825,10 @@ static void writeAwdlChanSeq(uint8_t *dst, uint8_t fallbackCh, const uint8_t *en
     bool hasAny = false;
     if (nEntries > 0 && nEntries <= 32) {
         for (uint8_t i = 0; i < nEntries; i++)
-            if (entries[i * 12] != 0) { hasAny = true; break; }
+            if (load<uint32_t>(entries, i * 12u + 4u) != 0) { hasAny = true; break; }
     }
     for (uint8_t i = 0; i < 16; i++) {
-        uint8_t c = hasAny ? entries[(i % nEntries) * 12] : fallbackCh;
+        uint8_t c = hasAny ? (uint8_t)load<uint32_t>(entries, (i % nEntries) * 12u + 4u) : fallbackCh;
         awdlChanOpClass(c, dst + 6 + i * 2);
     }
 }
@@ -866,8 +866,8 @@ uint32_t WTLWirelessAwdlIf::resolveAwChannel(uint32_t awSeq, uint32_t *flagsOut)
         if (len > 0) {
             uint32_t dup1 = (chanSeqHdr[3] < 8) ? (uint32_t)chanSeqHdr[3] + 1u : 1u;
             uint32_t slotIdx = (awSeq % ((uint32_t)len * dup1)) / dup1;
-            uint32_t slotCh = load<uint32_t>(chanSeqEntries, slotIdx * 12u);
-            uint32_t slotFlags = load<uint32_t>(chanSeqEntries, slotIdx * 12u + 4u);
+            uint32_t slotCh = load<uint32_t>(chanSeqEntries, slotIdx * 12u + 4u);
+            uint32_t slotFlags = load<uint32_t>(chanSeqEntries, slotIdx * 12u + 8u);
             ch = slotCh;
             flags = slotCh ? ((slotFlags & 0x2018u) ? slotFlags : ((slotCh <= 14) ? 0x0au : 0x410u)) : 0u;
         }
