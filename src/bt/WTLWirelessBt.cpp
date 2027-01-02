@@ -623,7 +623,7 @@ bool WTLWirelessBt::openInterface(uint32_t timeoutMs) {
 
 // Open interface 0 and start the interrupt drain. The caller holds lock.
 bool WTLWirelessBt::beginSession(uint32_t timeoutMs) {
-    if (!openInterface(timeoutMs))
+    if (!opened && !openInterface(timeoutMs))
         return false;
     if (!intrAddr)
         findEndpoints();
@@ -799,6 +799,10 @@ void WTLWirelessBt::run() {
     state("loading");
     step("open");
     if (stopping || !beginSession(kOpenTimeoutMs)) {
+        if (opened) {
+            intf->close(this);
+            opened = false;
+        }
         if (!stopping)
             fail("interface busy (open failed)");
         state(stopping ? "stopped" : "error");
@@ -844,6 +848,11 @@ bool WTLWirelessBt::start(IOService *provider) {
     setProperty("MtkBtFirmwareBytes", mtk_bt_fw_len, 32);
     setProperty("MtkBtTries", 0ull, 32);
     state("starting");
+    // Open interface 0 synchronously before registerService/worker so bluetoothd cannot grab it before FW upload.
+    if (intf->open(this)) {
+        opened = true;
+        setProperty("MtkBtOpenTries", 1u, 32);
+    }
     pmNotifier = registerPrioritySleepWakeInterest(&WTLWirelessBt::pmHandler, this, nullptr);
     if (!pmNotifier)
         say("no power off notification, func ctrl 0 only in stop()");
@@ -851,6 +860,10 @@ bool WTLWirelessBt::start(IOService *provider) {
     retain();   // released by the worker
     thread_t th = nullptr;
     if (kernel_thread_start(&WTLWirelessBt::worker, this, &th) != KERN_SUCCESS) {
+        if (opened) {
+            intf->close(this);
+            opened = false;
+        }
         release();
         state("error");
         fail("worker thread failed");
